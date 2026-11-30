@@ -1,146 +1,75 @@
--- Переделанное меню: изменён заголовок и цветовая схема
 local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
 local UserInputService = game:GetService("UserInputService")
 
 local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")
 
--- Цветовая схема (слегка переделанная палитра)
+local parentTarget = pcall(function()
+	return CoreGui
+end) and CoreGui or player:WaitForChild("PlayerGui")
+
+local oldGui = parentTarget:FindFirstChild("BFCustomMenuGui")
+if oldGui then
+	oldGui:Destroy()
+end
+
 local Theme = {
-    Background = Color3.fromRGB(18, 24, 23),     -- Тёмный графит с зелёным оттенком
-    Header     = Color3.fromRGB(26, 36, 34),     -- Шапка меню
-    Accent     = Color3.fromRGB(46, 204, 150),   -- Мятно-изумрудный акцент
-    Text       = Color3.fromRGB(235, 245, 242),  -- Светлый текст
-    MutedText  = Color3.fromRGB(145, 165, 160),  -- Вторичный текст
-    ButtonOff  = Color3.fromRGB(34, 45, 43),     -- Выключенная кнопка
-    ButtonOn   = Color3.fromRGB(32, 140, 102)    -- Включённая кнопка
+	Bg = Color3.fromRGB(20, 24, 28),
+	Top = Color3.fromRGB(28, 34, 40),
+	Accent = Color3.fromRGB(56, 189, 129),
+	Text = Color3.fromRGB(240, 244, 248),
+	Off = Color3.fromRGB(36, 44, 52),
+	On = Color3.fromRGB(34, 139, 94)
 }
 
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "EmeraldPanelGui"
+ScreenGui.Name = "BFCustomMenuGui"
 ScreenGui.ResetOnSpawn = false
-ScreenGui.Parent = playerGui
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = parentTarget
 
-local MainFrame = Instance.new("Frame")
-MainFrame.Name = "MainFrame"
-MainFrame.Size = UDim2.new(0, 340, 0, 220)
-MainFrame.Position = UDim2.new(0.5, -170, 0.5, -110)
-MainFrame.BackgroundColor3 = Theme.Background
-MainFrame.BorderSizePixel = 0
-MainFrame.Active = true
-MainFrame.Draggable = true
-MainFrame.Parent = ScreenGui
+local Main = Instance.new("Frame")
+Main.Size = UDim2.new(0, 320, 0, 190)
+Main.Position = UDim2.new(0.5, -160, 0.5, -95)
+Main.BackgroundColor3 = Theme.Bg
+Main.BorderSizePixel = 0
+Main.Active = true
+Main.Draggable = true
+Main.Parent = ScreenGui
 
-local MainCorner = Instance.new("UICorner")
-MainCorner.CornerRadius = UDim.new(0, 10)
-MainCorner.Parent = MainFrame
+local Top = Instance.new("Frame")
+Top.Size = UDim2.new(1, 0, 0, 34)
+Top.BackgroundColor3 = Theme.Top
+Top.BorderSizePixel = 0
+Top.Parent = Main
 
-local Stroke = Instance.new("UIStroke")
-Stroke.Color = Theme.Accent
-Stroke.Thickness = 1.2
-Stroke.Transparency = 0.45
-Stroke.Parent = MainFrame
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -40, 1, 0)
+Title.Position = UDim2.new(0, 10, 0, 0)
+Title.BackgroundTransparency = 1
+Title.Text = "SEA PANEL // v1.0"
+Title.TextColor3 = Theme.Accent
+Title.TextSize = 14
+Title.Font = Enum.Font.Arial
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = Top
 
--- Шапка с изменённым названием
-local TopBar = Instance.new("Frame")
-TopBar.Size = UDim2.new(1, 0, 0, 38)
-TopBar.BackgroundColor3 = Theme.Header
-TopBar.BorderSizePixel = 0
-TopBar.Parent = MainFrame
+local HideBtn = Instance.new("TextButton")
+HideBtn.Size = UDim2.new(0, 26, 0, 26)
+HideBtn.Position = UDim2.new(1, -30, 0, 4)
+HideBtn.BackgroundColor3 = Theme.Off
+HideBtn.Text = "X"
+HideBtn.TextColor3 = Theme.Text
+HideBtn.TextSize = 14
+HideBtn.Font = Enum.Font.Arial
+HideBtn.Parent = Top
 
-local TopCorner = Instance.new("UICorner")
-TopCorner.CornerRadius = UDim.new(0, 10)
-TopCorner.Parent = TopBar
-
-local TitleLabel = Instance.new("TextLabel")
-TitleLabel.Size = UDim2.new(1, -45, 1, 0)
-TitleLabel.Position = UDim2.new(0, 14, 0, 0)
-TitleLabel.BackgroundTransparency = 1
-TitleLabel.Text = "MINT CORE // MENU v1.1"
-TitleLabel.TextColor3 = Theme.Accent
-TitleLabel.TextSize = 15
-TitleLabel.Font = Enum.Font.GothamBold
-TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
-TitleLabel.Parent = TopBar
-
-local CloseBtn = Instance.new("TextButton")
-CloseBtn.Size = UDim2.new(0, 28, 0, 28)
-CloseBtn.Position = UDim2.new(1, -34, 0, 5)
-CloseBtn.BackgroundColor3 = Theme.ButtonOff
-CloseBtn.Text = "×"
-CloseBtn.TextColor3 = Theme.Text
-CloseBtn.TextSize = 18
-CloseBtn.Font = Enum.Font.GothamBold
-CloseBtn.Parent = TopBar
-
-local CloseCorner = Instance.new("UICorner")
-CloseCorner.CornerRadius = UDim.new(0, 6)
-CloseCorner.Parent = CloseBtn
-
--- Контейнер кнопок
-local Container = Instance.new("Frame")
-Container.Size = UDim2.new(1, -24, 1, -54)
-Container.Position = UDim2.new(0, 12, 0, 46)
-Container.BackgroundTransparency = 1
-Container.Parent = MainFrame
-
-local Layout = Instance.new("UIListLayout")
-Layout.Padding = UDim.new(0, 8)
-Layout.Parent = Container
-
-local function createToggle(labelText, defaultState, onToggle)
-    local state = defaultState or false
-
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(1, 0, 0, 36)
-    btn.BackgroundColor3 = state and Theme.ButtonOn or Theme.ButtonOff
-    btn.Text = labelText .. ": " .. (state and "ON" or "OFF")
-    btn.TextColor3 = Theme.Text
-    btn.TextSize = 14
-    btn.Font = Enum.Font.GothamSemibold
-    btn.Parent = Container
-
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 7)
-    corner.Parent = btn
-
-    btn.MouseButton1Click:Connect(function()
-        state = not state
-        btn.BackgroundColor3 = state and Theme.ButtonOn or Theme.ButtonOff
-        btn.Text = labelText .. ": " .. (state and "ON" or "OFF")
-        if onToggle then
-            onToggle(state)
-        end
-    end)
-
-    return btn
-end
-
--- Переделанные пункты меню
-createToggle("Speed Mode", false, function(enabled)
-    local char = player.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if hum then
-        hum.WalkSpeed = enabled and 32 or 16
-    end
+HideBtn.MouseButton1Click:Connect(function()
+	Main.Visible = false
 end)
 
-createToggle("Jump Boost", false, function(enabled)
-    local char = player.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if hum then
-        hum.UseJumpPower = true
-        hum.JumpPower = enabled and 85 or 50
-    end
-end)
-
-CloseBtn.MouseButton1Click:Connect(function()
-    MainFrame.Visible = false
-end)
-
--- Открыть/скрыть меню по клавише RightShift
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-    if not gameProcessed and input.KeyCode == Enum.KeyCode.RightShift then
-        MainFrame.Visible = not MainFrame.Visible
-    end
+UserInputService.InputBegan:Connect(function(input, gp)
+	if not gp and input.KeyCode == Enum.KeyCode.RightShift then
+		Main.Visible = not Main.Visible
+	end
 end)
