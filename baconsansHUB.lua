@@ -84,6 +84,7 @@ local state = {
 }
 
 local lockedTool: Tool? = nil
+local lastEquippedSlot = 0
 local connections: { RBXScriptConnection } = {}
 local running = true
 
@@ -110,19 +111,12 @@ local function getAnchor(inst: Instance): BasePart?
 	return nil
 end
 
-local function getModelPos(model: Model): Vector3?
+local function getMobRootAndPos(model: Model): (BasePart?, Vector3?)
 	local root = model:FindFirstChild("HumanoidRootPart")
 	if root and root:IsA("BasePart") then
-		return root.Position
+		return root, root.Position
 	end
-	local anchor = getAnchor(model)
-	if anchor then
-		return anchor.Position
-	end
-	local ok, pivot = pcall(function()
-		return model:GetPivot().Position
-	end)
-	return ok and pivot or nil
+	return nil, nil
 end
 
 local function isFruit(inst: Instance): boolean
@@ -167,13 +161,15 @@ local function isChestSpawned(inst: Instance): boolean
 	return true
 end
 
--- Строго отсеиваем себя, своего персонажа и игроков
-local function isEnemyTarget(model: Model, char: Model): boolean
-	if model == char or model == player.Character then return false end
+-- Строго чужой моб/NPC с живым Humanoid и HumanoidRootPart; себя и игроков не трогаем
+local function isHostileMob(model: Model, char: Model): boolean
+	if not model or model == char or model == player.Character then return false end
 	if model:IsDescendantOf(char) or char:IsDescendantOf(model) then return false end
 	if Players:GetPlayerFromCharacter(model) ~= nil then return false end
 	local hum = model:FindFirstChildOfClass("Humanoid")
-	return hum ~= nil and hum.Health > 0 and getModelPos(model) ~= nil
+	if not (hum and hum.Health > 0) then return false end
+	local root = getMobRootAndPos(model)
+	return root ~= nil
 end
 
 local espCache: { [Instance]: { hl: Highlight?, bb: BillboardGui?, lbl: TextLabel? } } = {}
@@ -253,20 +249,24 @@ end
 
 local function rebuildWorldCaches()
 	if not running then return end
-	table.clear(fruitList)
-	table.clear(chestList)
-	table.clear(enemyList)
+	local newFruits: { Instance } = {}
+	local newChests: { Instance } = {}
+	local newEnemies: { Model } = {}
 
 	local char = player.Character
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if isFruit(obj) then
-			table.insert(fruitList, obj)
+			table.insert(newFruits, obj)
 		elseif isChestSpawned(obj) then
-			table.insert(chestList, obj)
-		elseif obj:IsA("Model") and char and isEnemyTarget(obj, char) then
-			table.insert(enemyList, obj)
+			table.insert(newChests, obj)
+		elseif obj:IsA("Model") and char and isHostileMob(obj, char) then
+			table.insert(newEnemies, obj)
 		end
 	end
+
+	fruitList = newFruits
+	chestList = newChests
+	enemyList = newEnemies
 end
 
 local function refreshEsp()
@@ -285,16 +285,21 @@ local function refreshEsp()
 		end
 	end
 
-	for _, obj in ipairs(fruitList) do
-		setEsp(obj, state.espFruits, Color3.fromRGB(255, 220, 70), "[F]")
+	if state.espFruits then
+		for _, obj in ipairs(fruitList) do
+			setEsp(obj, true, Color3.fromRGB(255, 220, 70), "[F]")
+		end
 	end
-	for _, obj in ipairs(chestList) do
-		setEsp(obj, state.espChests, Color3.fromRGB(85, 255, 140), "[C]")
+	if state.espChests then
+		for _, obj in ipairs(chestList) do
+			setEsp(obj, true, Color3.fromRGB(85, 255, 140), "[C]")
+		end
 	end
-
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= player and plr.Character then
-			setEsp(plr.Character, state.espPlayers, Color3.fromRGB(255, 75, 75), "[P]")
+	if state.espPlayers then
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= player and plr.Character then
+				setEsp(plr.Character, true, Color3.fromRGB(255, 75, 75), "[P]")
+			end
 		end
 	end
 end
@@ -311,7 +316,7 @@ local function isSlotMatch(tool: Tool, slot: number): boolean
 	return false
 end
 
-local function pickSingleTool(): Tool?
+local function findSelectedTool(): Tool?
 	local char = player.Character
 	local backpack = player:FindFirstChild("Backpack")
 
@@ -345,21 +350,24 @@ local function pickSingleTool(): Tool?
 	return fallback
 end
 
-local function ensureSingleEquipped()
+-- Берём выбранный предмет один раз при переключении слота или появлении персонажа, без дёргания инвентаря в цикле
+local function equipSelectedOnce(force: boolean)
+	if not running then return end
+	if not force and lastEquippedSlot == state.selectedSlot and lockedTool and lockedTool.Parent == player.Character then
+		return
+	end
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (char and hum and hum.Health > 0) then return end
 
-	local tool = pickSingleTool()
+	local tool = findSelectedTool()
 	if not tool then return end
 
+	lastEquippedSlot = state.selectedSlot
 	if tool.Parent ~= char then
 		pcall(function()
 			hum:EquipTool(tool)
 		end)
-		if tool.Parent ~= char then
-			tool.Parent = char
-		end
 	end
 end
 
@@ -367,13 +375,15 @@ local attackRemotes: { RemoteEvent } = {}
 local lastRemoteScan = 0
 local function getAttackRemotes(): { RemoteEvent }
 	local now = os.clock()
-	if now - lastRemoteScan > 15 then
+	if now - lastRemoteScan > 20 then
 		lastRemoteScan = now
 		table.clear(attackRemotes)
 		for _, rem in ipairs(ReplicatedStorage:GetDescendants()) do
 			if rem:IsA("RemoteEvent") then
 				local rn = string.lower(rem.Name)
-				if string.find(rn, "attack") or string.find(rn, "hit") or string.find(rn, "combat") or string.find(rn, "damage") or string.find(rn, "punch") then
+				-- Берём только явные события атаки/удара, избегая общих событий урона
+				if (string.find(rn, "attack") or string.find(rn, "combat") or string.find(rn, "punch") or string.find(rn, "swing"))
+					and not string.find(rn, "takedamage") and not string.find(rn, "hurt") then
 					table.insert(attackRemotes, rem)
 				end
 			end
@@ -382,7 +392,7 @@ local function getAttackRemotes(): { RemoteEvent }
 	return attackRemotes
 end
 
--- Атакуем только врагов в радиусе auraRadius, без ударов по себе и без притягивания
+-- Атака только чужих мобов в заданном радиусе без притягивания и без дёргания инвентаря
 local lastAuraSwing = 0
 local function stepKillAura()
 	if not state.killAura or not running then return end
@@ -395,7 +405,7 @@ local function stepKillAura()
 	for i = #enemyList, 1, -1 do
 		local mob = enemyList[i]
 		local mHum = mob and mob:FindFirstChildOfClass("Humanoid")
-		local mPos = (mob and mob.Parent and isEnemyTarget(mob, char) and mHum and mHum.Health > 0) and getModelPos(mob) or nil
+		local _, mPos = (mob and mob.Parent and isHostileMob(mob, char) and mHum and mHum.Health > 0) and getMobRootAndPos(mob) or (nil, nil)
 		if not mPos then
 			table.remove(enemyList, i)
 		else
@@ -408,10 +418,10 @@ local function stepKillAura()
 
 	if #targetsInRadius == 0 then return end
 
-	ensureSingleEquipped()
+	equipSelectedOnce(false)
 
 	local now = os.clock()
-	if now - lastAuraSwing >= 0.22 then
+	if now - lastAuraSwing >= 0.25 then
 		lastAuraSwing = now
 		local equipped = char:FindFirstChildOfClass("Tool")
 		if equipped then
@@ -421,9 +431,11 @@ local function stepKillAura()
 		end
 		for _, rem in ipairs(getAttackRemotes()) do
 			for _, entry in ipairs(targetsInRadius) do
-				pcall(function()
-					rem:FireServer(entry.model, entry.pos)
-				end)
+				if entry.model ~= char and not entry.model:IsDescendantOf(char) then
+					pcall(function()
+						rem:FireServer(entry.model, entry.pos)
+					end)
+				end
 			end
 		end
 	end
@@ -469,7 +481,7 @@ local function findNpcTarget(): Vector3?
 	for i = #enemyList, 1, -1 do
 		local obj = enemyList[i]
 		local hum = obj and obj:FindFirstChildOfClass("Humanoid")
-		local mPos = (obj and obj.Parent and isEnemyTarget(obj, char) and hum and hum.Health > 0) and getModelPos(obj) or nil
+		local _, mPos = (obj and obj.Parent and isHostileMob(obj, char) and hum and hum.Health > 0) and getMobRootAndPos(obj) or (nil, nil)
 		if not mPos then
 			table.remove(enemyList, i)
 		else
@@ -560,7 +572,6 @@ local function applyFpsBoost(enable: boolean)
 	refreshEsp()
 end
 
--- Полная очистка GUI, ESP и всех активных функций перед повторным запуском
 local function destroyHub()
 	running = false
 	state.autoFarmNpc = false
@@ -846,13 +857,16 @@ addBtn(farmPage, "Item: " .. SLOT_NAMES[state.selectedSlot], Color3.fromRGB(55, 
 	state.selectedSlot = (state.selectedSlot % 3) + 1
 	lockedTool = nil
 	b.Text = "Item: " .. SLOT_NAMES[state.selectedSlot]
-	ensureSingleEquipped()
+	equipSelectedOnce(true)
 end)
 
 addBtn(farmPage, "KillAura: OFF", Color3.fromRGB(130, 48, 48), 5, function(b)
 	state.killAura = not state.killAura
 	b.Text = state.killAura and "KillAura: ON" or "KillAura: OFF"
 	b.BackgroundColor3 = state.killAura and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	if state.killAura then
+		equipSelectedOnce(true)
+	end
 end)
 
 addSlider(farmPage, "Aura Radius", 10, 120, state.auraRadius, 6, function(val)
@@ -965,27 +979,23 @@ table.insert(connections, closeBtn.MouseButton1Click:Connect(function()
 	destroyHub()
 end))
 
+table.insert(connections, player.CharacterAdded:Connect(function()
+	lockedTool = nil
+	lastEquippedSlot = 0
+	if running then
+		task.defer(function()
+			equipSelectedOnce(true)
+			rebuildWorldCaches()
+			refreshEsp()
+		end)
+	end
+end))
+
 rebuildWorldCaches()
 refreshEsp()
 refreshSeaLabels()
 
-table.insert(connections, Workspace.DescendantAdded:Connect(function(obj)
-	if not running then return end
-	task.defer(function()
-		if not running or not obj or not obj.Parent then return end
-		if isFruit(obj) then
-			table.insert(fruitList, obj)
-			if state.espFruits then setEsp(obj, true, Color3.fromRGB(255, 220, 70), "[F]") end
-		elseif isChestSpawned(obj) then
-			table.insert(chestList, obj)
-			if state.espChests then setEsp(obj, true, Color3.fromRGB(85, 255, 140), "[C]") end
-		elseif obj:IsA("Model") and player.Character and isEnemyTarget(obj, player.Character) then
-			table.insert(enemyList, obj)
-		end
-	end)
-end))
-
-table.insert(connections, Workspace.DescendantRemoving:Connect(function(obj)
+table.insert(connections, Workspace.ChildRemoved:Connect(function(obj)
 	if espCache[obj] then
 		clearEsp(obj)
 	end
@@ -993,21 +1003,22 @@ end))
 
 table.insert(connections, Players.PlayerAdded:Connect(function(plr)
 	table.insert(connections, plr.CharacterAdded:Connect(function()
-		if running then task.defer(refreshEsp) end
+		if running and state.espPlayers then task.defer(refreshEsp) end
 	end))
 end))
 
 for _, plr in ipairs(Players:GetPlayers()) do
 	if plr ~= player then
 		table.insert(connections, plr.CharacterAdded:Connect(function()
-			if running then task.defer(refreshEsp) end
+			if running and state.espPlayers then task.defer(refreshEsp) end
 		end))
 	end
 end
 
+-- Редкое обновление кэша (раз в 6 сек) вместо частого сканирования всего Workspace
 task.spawn(function()
 	while running and gui.Parent do
-		task.wait(3.0)
+		task.wait(6.0)
 		if not running then break end
 		rebuildWorldCaches()
 		refreshEsp()
@@ -1037,7 +1048,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 	if not (root and hum and hum.Health > 0) then return end
 
 	local now = os.clock()
-	if now - lastTargetPick >= 0.14 then
+	if now - lastTargetPick >= 0.16 then
 		lastTargetPick = now
 		if state.fruitTp then
 			local fPart = findFruitTarget()
