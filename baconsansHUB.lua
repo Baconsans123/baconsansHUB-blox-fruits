@@ -151,6 +151,54 @@ local function isChestSpawned(inst: Instance): boolean
 	return true
 end
 
+-- Проверка: это реальный враг/моб, а не дружелюбный NPC/квестовик/торговец
+local function isHostileMob(model: Model, char: Model): boolean
+	if model == char or Players:GetPlayerFromCharacter(model) ~= nil then
+		return false
+	end
+	if model:FindFirstChildOfClass("ProximityPrompt", true) or model:FindFirstChildOfClass("ClickDetector", true) or model:FindFirstChildOfClass("Dialog", true) then
+		return false
+	end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local mRoot = model:FindFirstChild("HumanoidRootPart")
+	if not (hum and hum.Health > 0 and mRoot and mRoot:IsA("BasePart")) then
+		return false
+	end
+
+	local lowerName = string.lower(model.Name)
+	if string.find(lowerName, "npc")
+		or string.find(lowerName, "quest")
+		or string.find(lowerName, "shop")
+		or string.find(lowerName, "vendor")
+		or string.find(lowerName, "dealer")
+		or string.find(lowerName, "gacha")
+		or string.find(lowerName, "boat")
+		or string.find(lowerName, "home")
+		or string.find(lowerName, "teleporter")
+		or string.find(lowerName, "awaken")
+		or string.find(lowerName, "raid")
+	then
+		return false
+	end
+
+	-- Обычно враги/мобы лежат в папке Enemies/Mobs или имеют уровень/настройку атаки
+	local parentName = model.Parent and string.lower(model.Parent.Name) or ""
+	if string.find(parentName, "enemy") or string.find(parentName, "enemies") or string.find(parentName, "mob") or string.find(parentName, "monster") then
+		return true
+	end
+
+	if model:GetAttribute("Level") ~= nil or model:FindFirstChild("Level") or model:FindFirstChild("Lvl") then
+		return true
+	end
+
+	-- Если у модели есть инструмент атаки или босс/бандит по названию
+	if model:FindFirstChildWhichIsA("Tool", true) then
+		return true
+	end
+
+	return false
+end
+
 local espCache: { [Instance]: { hl: Highlight?, bb: BillboardGui?, lbl: TextLabel? } } = {}
 local fruitList: { Instance } = {}
 local chestList: { Instance } = {}
@@ -220,22 +268,35 @@ local function setEsp(inst: Instance, enabled: boolean, color: Color3, tag: stri
 	end
 end
 
+-- Лёгкое обновление кэша без полного сканирования всего Workspace каждый цикл
 local function rebuildWorldCaches()
 	table.clear(fruitList)
 	table.clear(chestList)
 	table.clear(enemyList)
 
 	local char = player.Character
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if isFruit(obj) then
-			table.insert(fruitList, obj)
-		elseif isChestSpawned(obj) then
-			table.insert(chestList, obj)
-		elseif obj:IsA("Model") and obj ~= char and not Players:GetPlayerFromCharacter(obj) then
-			local hum = obj:FindFirstChildOfClass("Humanoid")
-			local mRoot = obj:FindFirstChild("HumanoidRootPart")
-			if hum and hum.Health > 0 and mRoot and mRoot:IsA("BasePart") then
-				table.insert(enemyList, obj)
+	if not char then return end
+
+	-- Быстрый обход верхних контейнеров и известных папок
+	local containers: { Instance } = { Workspace }
+	for _, name in ipairs({ "Enemies", "Mobs", "Chests", "Chest", "Fruits" }) do
+		local f = Workspace:FindFirstChild(name)
+		if f then table.insert(containers, f) end
+	end
+
+	local seen: { [Instance]: boolean } = {}
+	for _, rootObj in ipairs(containers) do
+		local children = (rootObj == Workspace) and rootObj:GetChildren() or rootObj:GetDescendants()
+		for _, obj in ipairs(children) do
+			if not seen[obj] then
+				seen[obj] = true
+				if isFruit(obj) then
+					table.insert(fruitList, obj)
+				elseif isChestSpawned(obj) then
+					table.insert(chestList, obj)
+				elseif obj:IsA("Model") and isHostileMob(obj, char) then
+					table.insert(enemyList, obj)
+				end
 			end
 		end
 	end
@@ -338,7 +399,7 @@ local attackRemotes: { RemoteEvent } = {}
 local lastRemoteScan = 0
 local function getAttackRemotes(): { RemoteEvent }
 	local now = os.clock()
-	if now - lastRemoteScan > 8 then
+	if now - lastRemoteScan > 15 then
 		lastRemoteScan = now
 		table.clear(attackRemotes)
 		for _, rem in ipairs(ReplicatedStorage:GetDescendants()) do
@@ -353,6 +414,7 @@ local function getAttackRemotes(): { RemoteEvent }
 	return attackRemotes
 end
 
+-- Атака только на расстоянии без притягивания мобов/NPC к игроку
 local lastAuraSwing = 0
 local function stepKillAura()
 	if not state.killAura then return end
@@ -366,14 +428,12 @@ local function stepKillAura()
 		local mob = enemyList[i]
 		local mHum = mob and mob:FindFirstChildOfClass("Humanoid")
 		local mRoot = mob and mob:FindFirstChild("HumanoidRootPart") :: BasePart?
-		if not (mob.Parent and mHum and mHum.Health > 0 and mRoot) then
+		if not (mob.Parent and isHostileMob(mob, char) and mHum and mHum.Health > 0 and mRoot) then
 			table.remove(enemyList, i)
 		else
 			local dist = (mRoot.Position - root.Position).Magnitude
 			if dist <= state.auraRadius then
 				table.insert(targetsInRadius, mob)
-				mRoot.CanCollide = false
-				mRoot.CFrame = root.CFrame * CFrame.new(0, 0, -4.5)
 			end
 		end
 	end
@@ -383,7 +443,7 @@ local function stepKillAura()
 	ensureSingleEquipped()
 
 	local now = os.clock()
-	if now - lastAuraSwing >= 0.14 then
+	if now - lastAuraSwing >= 0.18 then
 		lastAuraSwing = now
 		local equipped = char:FindFirstChildOfClass("Tool")
 		if equipped then
@@ -447,7 +507,7 @@ local function findNpcTarget(): BasePart?
 		local obj = enemyList[i]
 		local hum = obj and obj:FindFirstChildOfClass("Humanoid")
 		local mRoot = obj and obj:FindFirstChild("HumanoidRootPart") :: BasePart?
-		if not (obj.Parent and hum and hum.Health > 0 and mRoot) then
+		if not (obj.Parent and isHostileMob(obj, char) and hum and hum.Health > 0 and mRoot) then
 			table.remove(enemyList, i)
 		else
 			local dist = (mRoot.Position - root.Position).Magnitude
@@ -903,13 +963,12 @@ minBtn.MouseButton1Click:Connect(function()
 	minBtn.Text = state.minimized and "+" or "-"
 end)
 
--- Инициализация и фоновое обновление кэша без фризов
 applyFpsBoost(state.fpsBoost)
 rebuildWorldCaches()
 refreshEsp()
 refreshSeaLabels()
 
-Workspace.DescendantAdded:Connect(function(obj)
+Workspace.ChildAdded:Connect(function(obj)
 	task.defer(function()
 		if not obj or not obj.Parent then return end
 		if isFruit(obj) then
@@ -918,17 +977,13 @@ Workspace.DescendantAdded:Connect(function(obj)
 		elseif isChestSpawned(obj) then
 			table.insert(chestList, obj)
 			if state.espChests then setEsp(obj, true, Color3.fromRGB(85, 255, 140), "[C]") end
-		elseif obj:IsA("Model") and obj ~= player.Character and not Players:GetPlayerFromCharacter(obj) then
-			local hum = obj:FindFirstChildOfClass("Humanoid")
-			local mRoot = obj:FindFirstChild("HumanoidRootPart")
-			if hum and hum.Health > 0 and mRoot and mRoot:IsA("BasePart") then
-				table.insert(enemyList, obj)
-			end
+		elseif obj:IsA("Model") and player.Character and isHostileMob(obj, player.Character) then
+			table.insert(enemyList, obj)
 		end
 	end)
 end)
 
-Workspace.DescendantRemoving:Connect(function(obj)
+Workspace.ChildRemoved:Connect(function(obj)
 	if espCache[obj] then
 		clearEsp(obj)
 	end
@@ -948,9 +1003,10 @@ for _, plr in ipairs(Players:GetPlayers()) do
 	end
 end
 
+-- Редкое фоновое обновление кэша (раз в 3.5 сек), чтобы не было скачков фреймтайма
 task.spawn(function()
 	while gui.Parent do
-		task.wait(1.5)
+		task.wait(3.5)
 		rebuildWorldCaches()
 		refreshEsp()
 	end
@@ -977,7 +1033,7 @@ RunService.Heartbeat:Connect(function(dt)
 	if not (root and hum and hum.Health > 0) then return end
 
 	local now = os.clock()
-	if now - lastTargetPick >= 0.12 then
+	if now - lastTargetPick >= 0.16 then
 		lastTargetPick = now
 		if state.fruitTp then
 			local fPart = findFruitTarget()
