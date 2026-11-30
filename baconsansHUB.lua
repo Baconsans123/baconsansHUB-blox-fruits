@@ -21,6 +21,7 @@ end
 local gui = Instance.new("ScreenGui")
 gui.Name = HUB_NAME .. "_Gui"
 gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
@@ -66,7 +67,15 @@ local SEA_3_ISLANDS = {
 local SEA_PLACE_IDS = {}
 
 local function isMobileDevice()
-	return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+	if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
+		return true
+	end
+	local cam = Workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	if UserInputService.TouchEnabled and math.min(vp.X, vp.Y) <= 650 then
+		return true
+	end
+	return false
 end
 
 local mobile = isMobileDevice()
@@ -297,4 +306,1356 @@ local function triggerChestCollect(chestInst, root)
 						d:InputHoldBegin()
 						task.delay(0.05, function()
 							pcall(function()
-								d:
+								d:InputHoldEnd()
+							end)
+						end)
+					end)
+				end
+			elseif d:IsA("BasePart") and type(firetouchinterest) == "function" then
+				pcall(firetouchinterest, root, d, 0)
+				task.delay(0.03, function()
+					pcall(firetouchinterest, root, d, 1)
+				end)
+			end
+		end
+	end)
+
+	local anchor = getAnchor(chestInst)
+	if anchor and anchor:IsA("BasePart") and type(firetouchinterest) == "function" then
+		pcall(firetouchinterest, root, anchor, 0)
+		task.delay(0.03, function()
+			pcall(firetouchinterest, root, anchor, 1)
+		end)
+	end
+end
+
+local function findNearestChest(now)
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then return nil, nil end
+
+	if activeChestInst then
+		local valid = isChest(activeChestInst) and not isChestOnCooldown(activeChestInst, now) and (now - activeChestClaimedAt < 10)
+		if valid then
+			local p = getAnchor(activeChestInst)
+			if p then
+				return activeChestInst, p
+			end
+		end
+		activeChestInst = nil
+		activeChestClaimedAt = 0
+	end
+
+	local bestInst = nil
+	local bestPart = nil
+	local bestDist = math.huge
+
+	for i = #chestList, 1, -1 do
+		local obj = chestList[i]
+		if not isChest(obj) then
+			table.remove(chestList, i)
+		elseif not isChestOnCooldown(obj, now) then
+			local p = getAnchor(obj)
+			if p then
+				local d = (p.Position - root.Position).Magnitude
+				if d < bestDist then
+					bestDist = d
+					bestInst = obj
+					bestPart = p
+				end
+			end
+		end
+	end
+
+	if bestInst and bestPart then
+		activeChestInst = bestInst
+		activeChestClaimedAt = now
+	end
+
+	return bestInst, bestPart
+end
+
+local function isFruit(inst)
+	if not inst or not inst.Parent or inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
+	if not inst:IsDescendantOf(Workspace) then return false end
+	if isInAnyPlayerInventoryOrChar(inst) then return false end
+	if not (inst:IsA("Model") or inst:IsA("Tool") or inst:IsA("BasePart")) then return false end
+	if inst:FindFirstChildOfClass("Humanoid") then return false end
+	if inst:IsA("BasePart") and (inst.Size.X > 25 or inst.Size.Y > 25 or inst.Size.Z > 25) then return false end
+
+	if inst.Parent and inst.Parent.Name == "Fruits" then
+		return getAnchor(inst) ~= nil
+	end
+	if (inst:IsA("Model") or inst:IsA("Tool")) and inst:FindFirstChild("Handle", true) then
+		local n = string.lower(inst.Name)
+		if string.find(n, "fruit") then
+			return getAnchor(inst) ~= nil
+		end
+	end
+	return false
+end
+
+local GENERIC_FRUIT_NAMES = {
+	["fruit"] = true,
+	["blox fruit"] = true,
+	["devil fruit"] = true,
+	["handle"] = true,
+	["model"] = true,
+	["part"] = true,
+	["meshpart"] = true,
+}
+
+local function isGenericName(str)
+	if type(str) ~= "string" then return true end
+	local clean = string.lower(string.gsub(str, "^%s*(.-)%s*$", "%1"))
+	if clean == "" or #clean < 2 then return true end
+	return GENERIC_FRUIT_NAMES[clean] == true
+end
+
+local function resolveFruitName(inst)
+	if not inst or not inst.Parent then return "Fruit" end
+
+	if not isGenericName(inst.Name) then
+		return inst.Name
+	end
+
+	for _, attrKey in ipairs({ "FruitName", "ItemName", "DisplayName", "Name", "Type" }) do
+		local val = inst:GetAttribute(attrKey)
+		if type(val) == "string" and not isGenericName(val) then
+			return val
+		end
+	end
+
+	for _, d in ipairs(inst:GetDescendants()) do
+		if d:IsA("StringValue") and not isGenericName(d.Value) then
+			local dName = string.lower(d.Name)
+			if string.find(dName, "fruit") or string.find(dName, "name") or string.find(dName, "item") or string.find(dName, "type") then
+				return d.Value
+			end
+		elseif not isGenericName(d.Name) and not d:IsA("Weld") and not d:IsA("WeldConstraint") and not d:IsA("Motor6D") and not d:IsA("Attachment") and not d:IsA("TouchTransmitter") then
+			if string.find(string.lower(d.Name), "fruit") then
+				return d.Name
+			end
+		end
+	end
+
+	if inst.Parent and inst.Parent ~= Workspace and not isGenericName(inst.Parent.Name) and string.find(string.lower(inst.Parent.Name), "fruit") then
+		return inst.Parent.Name
+	end
+
+	return inst.Name
+end
+
+local function matchesNpcFilter(model)
+	local filter = string.lower(string.gsub(state.npcFilter or "", "^%s*(.-)%s*$", "%1"))
+	if filter == "" then
+		return true
+	end
+	return string.find(string.lower(model.Name), filter, 1, true) ~= nil
+end
+
+local function isValidAliveNpc(model)
+	if not model or not model.Parent or not model:IsA("Model") then return false end
+	if not model:IsDescendantOf(Workspace) then return false end
+	if Players:GetPlayerFromCharacter(model) then return false end
+	if not matchesNpcFilter(model) then return false end
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	local hrp = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+	if not (hum and hrp and hrp:IsA("BasePart")) then return false end
+	if hum.Health <= 0 then return false end
+	return true, hum, hrp
+end
+
+local function getNPCs()
+	local npcs = {}
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("Humanoid") and obj.Health > 0 then
+			local model = obj.Parent
+			if model and model:IsA("Model") and not Players:GetPlayerFromCharacter(model) and matchesNpcFilter(model) then
+				if model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart then
+					table.insert(npcs, model)
+				end
+			end
+		end
+	end
+	return npcs
+end
+
+local function getNearestNPC()
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then return nil, nil end
+
+	local nearest = nil
+	local nearestHrp = nil
+	local shortest = math.huge
+
+	for _, npc in ipairs(getNPCs()) do
+		local npcRoot = npc:FindFirstChild("HumanoidRootPart") or npc.PrimaryPart
+		if npcRoot then
+			local distance = (root.Position - npcRoot.Position).Magnitude
+			if distance < shortest then
+				shortest = distance
+				nearest = npc
+				nearestHrp = npcRoot
+			end
+		end
+	end
+
+	return nearest, nearestHrp
+end
+
+local function pickToolForMode(char, backpack)
+	local mode = state.weaponMode or "Auto"
+	local tools = {}
+	if backpack then
+		for _, t in ipairs(backpack:GetChildren()) do
+			if t:IsA("Tool") then table.insert(tools, t) end
+		end
+	end
+	if char then
+		for _, t in ipairs(char:GetChildren()) do
+			if t:IsA("Tool") then table.insert(tools, t) end
+		end
+	end
+
+	if mode == "Auto" then
+		local equipped = char and char:FindFirstChildOfClass("Tool")
+		return equipped or tools[1]
+	end
+
+	local lowerMode = string.lower(mode)
+	for _, t in ipairs(tools) do
+		local n = string.lower(t.Name)
+		local tip = string.lower(tostring(t.ToolTip or ""))
+		if mode == "Melee" and (string.find(n, "combat", 1, true) or string.find(n, "melee", 1, true) or string.find(n, "style", 1, true) or string.find(n, "fist", 1, true) or string.find(n, "step", 1, true) or string.find(n, "karate", 1, true)) then
+			return t
+		elseif mode == "Sword" and (string.find(n, "sword", 1, true) or string.find(n, "katana", 1, true) or string.find(n, "blade", 1, true) or string.find(n, "cutlass", 1, true) or string.find(tip, "sword", 1, true)) then
+			return t
+		elseif mode == "Fruit" and (string.find(n, "fruit", 1, true) or string.find(tip, "fruit", 1, true)) then
+			return t
+		elseif mode == "Gun" and (string.find(n, "gun", 1, true) or string.find(n, "pistol", 1, true) or string.find(n, "rifle", 1, true) or string.find(n, "bow", 1, true) or string.find(tip, "gun", 1, true)) then
+			return t
+		elseif string.find(n, lowerMode, 1, true) then
+			return t
+		end
+	end
+
+	return tools[1]
+end
+
+local function attackNPC(npc)
+	if not state.autoAttack or not npc then return end
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (char and hum and hum.Health > 0) then return end
+
+	local backpack = player:FindFirstChild("Backpack")
+	local chosenTool = pickToolForMode(char, backpack)
+	if chosenTool and chosenTool.Parent ~= char then
+		pcall(function()
+			hum:EquipTool(chosenTool)
+		end)
+	end
+
+	local activeTool = char:FindFirstChildOfClass("Tool") or chosenTool
+	if activeTool then
+		pcall(function()
+			activeTool:Activate()
+		end)
+	end
+
+	if not mobile then
+		pcall(function()
+			local vim = game:GetService("VirtualInputManager")
+			if vim then
+				vim:SendMouseButtonEvent(0, 0, 0, true, game, 0)
+				task.delay(0.025, function()
+					pcall(function()
+						vim:SendMouseButtonEvent(0, 0, 0, false, game, 0)
+					end)
+				end)
+			end
+		end)
+	end
+end
+
+local espCache = {}
+local partEspRegistry = {}
+local fruitList = {}
+
+local function clearEsp(inst)
+	local entry = espCache[inst]
+	if entry then
+		if entry.part and partEspRegistry[entry.part] == inst then
+			partEspRegistry[entry.part] = nil
+		end
+		if entry.hl then pcall(function() entry.hl:Destroy() end) end
+		if entry.bb then pcall(function() entry.bb:Destroy() end) end
+		espCache[inst] = nil
+	end
+end
+
+local function clearAllEsp()
+	for inst, _ in pairs(espCache) do
+		clearEsp(inst)
+	end
+	table.clear(espCache)
+	table.clear(partEspRegistry)
+end
+
+local function syncEspForObject(inst, rootPos)
+	if not running or not inst or not inst.Parent or not inst:IsDescendantOf(Workspace) then
+		clearEsp(inst)
+		return false
+	end
+
+	if not isFruit(inst) or not state.espFruits then
+		clearEsp(inst)
+		return false
+	end
+
+	local color = Color3.fromRGB(255, 220, 70)
+	local displayName = resolveFruitName(inst)
+
+	local part = getAnchor(inst)
+	if not part then
+		clearEsp(inst)
+		return false
+	end
+
+	local existingOwner = partEspRegistry[part]
+	if existingOwner and existingOwner ~= inst then
+		clearEsp(inst)
+		return false
+	end
+	partEspRegistry[part] = inst
+
+	local limitDist = state.espMaxDistance
+	local distText = ""
+	if rootPos then
+		local d = math.floor((part.Position - rootPos).Magnitude)
+		if d > limitDist then
+			if espCache[inst] then
+				espCache[inst].bb.Enabled = false
+				espCache[inst].hl.Enabled = false
+			end
+			return true
+		end
+		distText = " [" .. tostring(d) .. "m]"
+	end
+
+	local entry = espCache[inst]
+	if not entry then
+		local hl = Instance.new("Highlight")
+		hl.Name = HUB_NAME .. "_ESP_HL"
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.OutlineColor = Color3.new(1, 1, 1)
+		hl.OutlineTransparency = 0.15
+		hl.FillTransparency = 0.55
+		hl.Adornee = inst
+		hl.Parent = gui
+
+		local bb = Instance.new("BillboardGui")
+		bb.Name = HUB_NAME .. "_ESP_BB"
+		bb.AlwaysOnTop = true
+		bb.Size = UDim2.fromOffset(170, 20)
+		bb.StudsOffset = Vector3.new(0, 2.2, 0)
+		bb.MaxDistance = limitDist
+		bb.Adornee = part
+		bb.Parent = gui
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Name = "Lbl"
+		lbl.Size = UDim2.fromScale(1, 1)
+		lbl.BackgroundTransparency = 1
+		lbl.Font = Enum.Font.GothamBold
+		lbl.TextSize = 12
+		lbl.TextStrokeTransparency = 0.2
+		lbl.Parent = bb
+
+		entry = { hl = hl, bb = bb, lbl = lbl, part = part, name = displayName, color = color }
+		espCache[inst] = entry
+	else
+		entry.part = part
+		entry.bb.Adornee = part
+		entry.name = displayName
+		entry.color = color
+	end
+
+	entry.hl.Enabled = not state.fpsBoost
+	entry.hl.FillColor = color
+	entry.bb.MaxDistance = limitDist
+	entry.bb.Enabled = true
+	entry.lbl.Text = displayName .. distText
+	entry.lbl.TextColor3 = color
+	return true
+end
+
+local function refreshEspFast()
+	if not running then return end
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local rootPos = root and root.Position or nil
+	local limitDist = state.espMaxDistance
+
+	for inst, entry in pairs(espCache) do
+		if not inst or not inst.Parent or not inst:IsDescendantOf(Workspace) or not state.espFruits then
+			clearEsp(inst)
+		else
+			local part = entry.part
+			if not part or not part.Parent then
+				part = getAnchor(inst)
+				entry.part = part
+				if part then entry.bb.Adornee = part end
+			end
+			if not part then
+				clearEsp(inst)
+			elseif rootPos then
+				local d = math.floor((part.Position - rootPos).Magnitude)
+				if d > limitDist then
+					entry.bb.Enabled = false
+					entry.hl.Enabled = false
+				else
+					entry.bb.Enabled = true
+					entry.bb.MaxDistance = limitDist
+					entry.hl.Enabled = not state.fpsBoost
+					entry.lbl.Text = entry.name .. " [" .. tostring(d) .. "m]"
+				end
+			end
+		end
+	end
+end
+
+local function registerCandidate(obj)
+	if not running or not obj or not obj.Parent then return end
+	if isFruit(obj) then
+		table.insert(fruitList, obj)
+		if state.espFruits then
+			local rootPos = player.Character and player.Character:FindFirstChild("HumanoidRootPart") and player.Character.HumanoidRootPart.Position or nil
+			syncEspForObject(obj, rootPos)
+		end
+	elseif isChest(obj) then
+		table.insert(chestList, obj)
+	end
+end
+
+local function scanWorldChunked()
+	if not running or isScanningWorld then return end
+	isScanningWorld = true
+
+	task.spawn(function()
+		local ok, err = pcall(function()
+			local newFruits = {}
+			local newChests = {}
+			local desc = Workspace:GetDescendants()
+			local batchSize = mobile and 250 or 500
+
+			for i = 1, #desc do
+				if not running then break end
+				local obj = desc[i]
+				if obj and obj.Parent then
+					if isFruit(obj) then
+						table.insert(newFruits, obj)
+					elseif isChest(obj) then
+						table.insert(newChests, obj)
+					end
+				end
+
+				if i % batchSize == 0 then
+					task.wait()
+				end
+			end
+
+			if running then
+				fruitList = newFruits
+				chestList = newChests
+				if state.espFruits then
+					local rootPos = player.Character and player.Character:FindFirstChild("HumanoidRootPart") and player.Character.HumanoidRootPart.Position or nil
+					for _, o in ipairs(fruitList) do
+						syncEspForObject(o, rootPos)
+					end
+				end
+				refreshEspFast()
+			end
+		end)
+
+		if not ok then
+			warn("baconsansHUB scan warning: " .. tostring(err))
+		end
+		isScanningWorld = false
+	end)
+end
+
+local function findFruitTarget()
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then return nil end
+
+	local best = nil
+	local bestDist = math.huge
+
+	for i = #fruitList, 1, -1 do
+		local obj = fruitList[i]
+		if not isFruit(obj) then
+			clearEsp(obj)
+			table.remove(fruitList, i)
+		else
+			local p = getAnchor(obj)
+			if p then
+				local d = (p.Position - root.Position).Magnitude
+				if d < bestDist then
+					bestDist = d
+					best = p
+				end
+			end
+		end
+	end
+	return best
+end
+
+local flyGoalPos = nil
+local flyLookAt = nil
+
+local function applyFpsBoost(enable)
+	pcall(function()
+		Lighting.GlobalShadows = not enable
+		if settings and settings().Rendering then
+			settings().Rendering.QualityLevel = enable and Enum.QualityLevel.Level01 or Enum.QualityLevel.Automatic
+		end
+	end)
+	refreshEspFast()
+end
+
+local activeGui = gui
+
+local function destroyHub()
+	if isDestroying then return end
+	saveState()
+	isDestroying = true
+	running = false
+
+	state.fruitTp = false
+	state.chestFarm = false
+	state.npcFarm = false
+	state.flyToIsland = false
+	flyGoalPos = nil
+	flyLookAt = nil
+	targetNpcModel = nil
+	activeChestInst = nil
+
+	for _, conn in ipairs(connections) do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	table.clear(connections)
+
+	clearAllEsp()
+	table.clear(fruitList)
+	table.clear(chestList)
+	table.clear(chestCooldowns)
+
+	local targetGui = activeGui
+	activeGui = nil
+	if targetGui then
+		pcall(function()
+			targetGui:Destroy()
+		end)
+	end
+end
+
+table.insert(connections, gui.Destroying:Connect(function()
+	if not isDestroying then
+		destroyHub()
+	end
+end))
+
+local function computeLayoutMetrics()
+	mobile = isMobileDevice()
+	local cam = Workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	local w = mobile and math.clamp(vp.X - 36, 320, 440) or 465
+	local h = mobile and math.clamp(vp.Y - 44, 195, 250) or 260
+	local cols = 3
+	local pad = 6
+	local innerW = w - 16
+	local cW = math.floor((innerW - pad * (cols - 1)) / cols)
+	local cH = mobile and 36 or 32
+	local tW = math.floor((innerW - 5 * 3) / 4)
+	return w, h, cW, cH, tW
+end
+
+local menuWidth, menuHeight, cellWidth, cellHeight, tabWidth = computeLayoutMetrics()
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = HUB_NAME .. "_Frame"
+mainFrame.Size = state.minimized and UDim2.fromOffset(mobile and 230 or 215, mobile and 36 or 32) or UDim2.fromOffset(menuWidth, menuHeight)
+mainFrame.Position = UDim2.new(0.5, -math.floor(menuWidth / 2), 0.5, -math.floor(menuHeight / 2))
+mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
+mainFrame.BorderSizePixel = 0
+mainFrame.Parent = gui
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 8)
+
+local topBarHeight = mobile and 36 or 32
+
+local topBar = Instance.new("Frame")
+topBar.Name = "TopBar"
+topBar.Size = UDim2.new(1, 0, 0, topBarHeight)
+topBar.BackgroundColor3 = Color3.fromRGB(28, 31, 40)
+topBar.BorderSizePixel = 0
+topBar.Parent = mainFrame
+Instance.new("UICorner", topBar).CornerRadius = UDim.new(0, 8)
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.new(1, -88, 1, 0)
+titleLbl.Position = UDim2.fromOffset(10, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "≡ " .. HUB_NAME .. " (SEA " .. tostring(getActiveSeaNumber()) .. ")"
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.TextColor3 = Color3.new(1, 1, 1)
+titleLbl.Font = Enum.Font.GothamBold
+titleLbl.TextSize = mobile and 12 or 13
+titleLbl.Parent = topBar
+
+local btnDim = mobile and 28 or 24
+
+local minBtn = Instance.new("TextButton")
+minBtn.Name = "MinimizeBtn"
+minBtn.Size = UDim2.fromOffset(btnDim + 4, btnDim)
+minBtn.Position = UDim2.new(1, -(btnDim * 2 + 12), 0.5, -math.floor(btnDim / 2))
+minBtn.BackgroundColor3 = Color3.fromRGB(65, 72, 92)
+minBtn.TextColor3 = Color3.new(1, 1, 1)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 14
+minBtn.Text = state.minimized and "+" or "-"
+minBtn.BorderSizePixel = 0
+minBtn.Parent = topBar
+Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 5)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Name = "CloseBtn"
+closeBtn.Size = UDim2.fromOffset(btnDim + 4, btnDim)
+closeBtn.Position = UDim2.new(1, -(btnDim + 6), 0.5, -math.floor(btnDim / 2))
+closeBtn.BackgroundColor3 = Color3.fromRGB(150, 48, 48)
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 12
+closeBtn.Text = "X"
+closeBtn.BorderSizePixel = 0
+closeBtn.Parent = topBar
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 5)
+
+local dragging = false
+local dragInputObj = nil
+local dragStartPos = Vector2.zero
+local frameStartPos = UDim2.new()
+
+table.insert(connections, topBar.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = true
+		dragInputObj = input
+		dragStartPos = Vector2.new(input.Position.X, input.Position.Y)
+		frameStartPos = mainFrame.Position
+	end
+end))
+
+table.insert(connections, topBar.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		if dragging and not dragInputObj then
+			dragInputObj = input
+		end
+	end
+end))
+
+table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+	if not dragging then return end
+	if input ~= dragInputObj and input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
+	end
+	local cur = Vector2.new(input.Position.X, input.Position.Y)
+	local delta = cur - dragStartPos
+	if delta.Magnitude > 900 then return end
+	mainFrame.Rotation = 0
+	mainFrame.Position = UDim2.new(
+		frameStartPos.X.Scale,
+		frameStartPos.X.Offset + delta.X,
+		frameStartPos.Y.Scale,
+		frameStartPos.Y.Offset + delta.Y
+	)
+end))
+
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+	if input == dragInputObj or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragging = false
+		dragInputObj = nil
+		mainFrame.Rotation = 0
+	end
+end))
+
+local bodyFrame = Instance.new("Frame")
+bodyFrame.Name = "Body"
+bodyFrame.Size = UDim2.new(1, 0, 1, -topBarHeight)
+bodyFrame.Position = UDim2.fromOffset(0, topBarHeight)
+bodyFrame.BackgroundTransparency = 1
+bodyFrame.Visible = not state.minimized
+bodyFrame.Parent = mainFrame
+
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(1, -16, 0, mobile and 30 or 28)
+tabBar.Position = UDim2.fromOffset(8, 6)
+tabBar.BackgroundTransparency = 1
+tabBar.Parent = bodyFrame
+
+local tabLayout = Instance.new("UIListLayout")
+tabLayout.FillDirection = Enum.FillDirection.Horizontal
+tabLayout.Padding = UDim.new(0, 5)
+tabLayout.Parent = tabBar
+
+local pages = {}
+local pageGrids = {}
+local tabButtons = {}
+
+local function createPage(name)
+	local p = Instance.new("ScrollingFrame")
+	p.Name = name .. "Page"
+	p.Size = UDim2.new(1, -16, 1, -(topBarHeight + 12))
+	p.Position = UDim2.fromOffset(8, topBarHeight + 6)
+	p.BackgroundTransparency = 1
+	p.ScrollBarThickness = mobile and 7 or 4
+	p.CanvasSize = UDim2.new(0, 0, 0, 0)
+	p.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	p.Visible = (name == state.activeTab)
+	p.Parent = bodyFrame
+
+	local grid = Instance.new("UIGridLayout")
+	grid.CellSize = UDim2.fromOffset(cellWidth, cellHeight)
+	grid.CellPadding = UDim2.fromOffset(6, 6)
+	grid.SortOrder = Enum.SortOrder.LayoutOrder
+	grid.Parent = p
+
+	pages[name] = p
+	pageGrids[name] = grid
+	return p
+end
+
+local function switchTab(tabName)
+	state.activeTab = tabName
+	for name, page in pairs(pages) do
+		page.Visible = (name == tabName)
+	end
+	for name, btn in pairs(tabButtons) do
+		btn.BackgroundColor3 = (name == tabName) and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(38, 42, 54)
+	end
+	saveState()
+end
+
+for _, tabName in ipairs({ "Farm", "Fruits", "Teleport", "Settings" }) do
+	local tBtn = Instance.new("TextButton")
+	tBtn.Size = UDim2.fromOffset(tabWidth, mobile and 30 or 28)
+	tBtn.BackgroundColor3 = (tabName == state.activeTab) and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(38, 42, 54)
+	tBtn.TextColor3 = Color3.new(1, 1, 1)
+	tBtn.Font = Enum.Font.GothamBold
+	tBtn.TextSize = mobile and 11 or 12
+	tBtn.Text = tabName
+	tBtn.BorderSizePixel = 0
+	tBtn.Parent = tabBar
+	Instance.new("UICorner", tBtn).CornerRadius = UDim.new(0, 6)
+	tabButtons[tabName] = tBtn
+	createPage(tabName)
+
+	table.insert(connections, tBtn.MouseButton1Click:Connect(function()
+		switchTab(tabName)
+	end))
+end
+
+local function addBtn(parent, text, bg, order, cb)
+	local b = Instance.new("TextButton")
+	b.BackgroundColor3 = bg
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = mobile and 11 or 11
+	b.Text = text
+	b.BorderSizePixel = 0
+	b.LayoutOrder = order
+	b.Parent = parent
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	table.insert(connections, b.MouseButton1Click:Connect(function()
+		cb(b)
+	end))
+	return b
+end
+
+local function addSlider(parent, labelText, minVal, maxVal, currentVal, order, onChange)
+	local wrap = Instance.new("Frame")
+	wrap.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
+	wrap.BorderSizePixel = 0
+	wrap.LayoutOrder = order
+	wrap.Parent = parent
+	Instance.new("UICorner", wrap).CornerRadius = UDim.new(0, 6)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -8, 0, 14)
+	lbl.Position = UDim2.fromOffset(4, 2)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = labelText .. ": " .. tostring(currentVal)
+	lbl.TextColor3 = Color3.new(1, 1, 1)
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 10
+	lbl.Parent = wrap
+
+	local track = Instance.new("TextButton")
+	track.Size = UDim2.new(1, -12, 0, mobile and 12 or 8)
+	track.Position = UDim2.fromOffset(6, mobile and 18 or 19)
+	track.BackgroundColor3 = Color3.fromRGB(65, 72, 95)
+	track.Text = ""
+	track.BorderSizePixel = 0
+	track.Parent = wrap
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+	local ratio = math.clamp((currentVal - minVal) / math.max(maxVal - minVal, 1), 0, 1)
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.fromScale(ratio, 1)
+	fill.BackgroundColor3 = Color3.fromRGB(65, 145, 225)
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+	local isDraggingSlider = false
+	local lastAppliedVal = currentVal
+	local function applyX(xPos)
+		local rel = math.clamp((xPos - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+		local val = math.floor(minVal + rel * (maxVal - minVal) + 0.5)
+		fill.Size = UDim2.fromScale(rel, 1)
+		if val ~= lastAppliedVal then
+			lastAppliedVal = val
+			lbl.Text = labelText .. ": " .. tostring(val)
+			onChange(val)
+		end
+	end
+
+	table.insert(connections, track.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			isDraggingSlider = true
+			applyX(input.Position.X)
+		end
+	end))
+
+	table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+		if isDraggingSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			applyX(input.Position.X)
+		end
+	end))
+
+	table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+		if isDraggingSlider and (input == dragInputObj or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+			isDraggingSlider = false
+			saveState()
+		end
+	end))
+end
+
+local farmPage = pages["Farm"]
+local fruitsPage = pages["Fruits"]
+local flyIslandBtn = nil
+local chestFarmBtn = nil
+local npcFarmBtn = nil
+local fruitTpBtn = nil
+
+local function syncModeButtons()
+	if npcFarmBtn then
+		npcFarmBtn.Text = state.npcFarm and "AUTO FARM: ON" or "AUTO FARM: OFF"
+		npcFarmBtn.BackgroundColor3 = state.npcFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	end
+	if chestFarmBtn then
+		chestFarmBtn.Text = state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF"
+		chestFarmBtn.BackgroundColor3 = state.chestFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	end
+	if fruitTpBtn then
+		fruitTpBtn.Text = state.fruitTp and "FruitTP: ON" or "FruitTP: OFF"
+		fruitTpBtn.BackgroundColor3 = state.fruitTp and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	end
+	if flyIslandBtn then
+		flyIslandBtn.Text = state.flyToIsland and "Fly To Island: ON" or "Fly To Island: OFF"
+		flyIslandBtn.BackgroundColor3 = state.flyToIsland and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	end
+end
+
+npcFarmBtn = addBtn(farmPage, state.npcFarm and "AUTO FARM: ON" or "AUTO FARM: OFF", state.npcFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 1, function()
+	state.npcFarm = not state.npcFarm
+	if state.npcFarm then
+		state.chestFarm = false
+		state.fruitTp = false
+		state.flyToIsland = false
+		targetNpcModel = nil
+		activeChestInst = nil
+	else
+		targetNpcModel = nil
+		if not (state.chestFarm or state.fruitTp or state.flyToIsland) then
+			flyGoalPos = nil
+		end
+	end
+	syncModeButtons()
+	saveState()
+end)
+
+chestFarmBtn = addBtn(farmPage, state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF", state.chestFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 2, function()
+	state.chestFarm = not state.chestFarm
+	if state.chestFarm then
+		state.npcFarm = false
+		state.fruitTp = false
+		state.flyToIsland = false
+		targetNpcModel = nil
+		activeChestInst = nil
+		if #chestList == 0 then
+			scanWorldChunked()
+		end
+	else
+		activeChestInst = nil
+		if not (state.npcFarm or state.fruitTp or state.flyToIsland) then
+			flyGoalPos = nil
+		end
+	end
+	syncModeButtons()
+	saveState()
+end)
+
+addBtn(farmPage, state.autoAttack and "Auto Attack: ON" or "Auto Attack: OFF", state.autoAttack and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 3, function(b)
+	state.autoAttack = not state.autoAttack
+	b.Text = state.autoAttack and "Auto Attack: ON" or "Auto Attack: OFF"
+	b.BackgroundColor3 = state.autoAttack and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	saveState()
+end)
+
+addBtn(farmPage, "Weapon: " .. tostring(state.weaponMode), Color3.fromRGB(48, 65, 95), 4, function(b)
+	local idx = 1
+	for i, m in ipairs(WEAPON_MODES) do
+		if m == state.weaponMode then
+			idx = i
+			break
+		end
+	end
+	local nextIdx = (idx % #WEAPON_MODES) + 1
+	state.weaponMode = WEAPON_MODES[nextIdx]
+	b.Text = "Weapon: " .. state.weaponMode
+	saveState()
+end)
+
+local filterBox = Instance.new("TextBox")
+filterBox.Name = "NpcFilterBox"
+filterBox.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
+filterBox.TextColor3 = Color3.new(1, 1, 1)
+filterBox.PlaceholderText = "NPC Name (all)"
+filterBox.PlaceholderColor3 = Color3.fromRGB(145, 152, 172)
+filterBox.Font = Enum.Font.GothamBold
+filterBox.TextSize = mobile and 11 or 11
+filterBox.Text = state.npcFilter or ""
+filterBox.ClearTextOnFocus = false
+filterBox.BorderSizePixel = 0
+filterBox.LayoutOrder = 5
+filterBox.Parent = farmPage
+Instance.new("UICorner", filterBox).CornerRadius = UDim.new(0, 6)
+
+table.insert(connections, filterBox.FocusLost:Connect(function()
+	state.npcFilter = filterBox.Text or ""
+	targetNpcModel = nil
+	saveState()
+end))
+
+addBtn(fruitsPage, state.espFruits and "ESP Fruits: ON" or "ESP Fruits: OFF", state.espFruits and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 1, function(b)
+	state.espFruits = not state.espFruits
+	b.Text = state.espFruits and "ESP Fruits: ON" or "ESP Fruits: OFF"
+	b.BackgroundColor3 = state.espFruits and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	if state.espFruits then
+		local rootPos = player.Character and player.Character:FindFirstChild("HumanoidRootPart") and player.Character.HumanoidRootPart.Position or nil
+		for _, o in ipairs(fruitList) do syncEspForObject(o, rootPos) end
+	end
+	refreshEspFast()
+	saveState()
+end)
+
+fruitTpBtn = addBtn(fruitsPage, state.fruitTp and "FruitTP: ON" or "FruitTP: OFF", state.fruitTp and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 2, function()
+	state.fruitTp = not state.fruitTp
+	if state.fruitTp then
+		state.chestFarm = false
+		state.npcFarm = false
+		state.flyToIsland = false
+		targetNpcModel = nil
+		activeChestInst = nil
+	elseif not (state.chestFarm or state.npcFarm or state.flyToIsland) then
+		flyGoalPos = nil
+	end
+	syncModeButtons()
+	saveState()
+end)
+
+local tpPage = pages["Teleport"]
+local seaButtons = {}
+local islandListFrame = nil
+local islandItemButtons = {}
+
+local function refreshSeaAndIslandUI(autoDetect)
+	if autoDetect then
+		state.detectedSea = detectSea()
+	end
+	local curSea = getActiveSeaNumber()
+	local islands = getCurrentIslands()
+	if state.islandIdx > #islands then
+		state.islandIdx = 1
+	end
+
+	titleLbl.Text = "≡ " .. HUB_NAME .. " (SEA " .. tostring(curSea) .. ")"
+
+	for sNum, btn in pairs(seaButtons) do
+		local active = (sNum == curSea)
+		btn.Text = (active and "• Sea " or "Sea ") .. tostring(sNum)
+		btn.BackgroundColor3 = active and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(48, 54, 72)
+	end
+
+	if islandListFrame then
+		for _, child in ipairs(islandListFrame:GetChildren()) do
+			if child:IsA("TextButton") then
+				child:Destroy()
+			end
+		end
+		table.clear(islandItemButtons)
+
+		for idx, isl in ipairs(islands) do
+			local selected = (idx == state.islandIdx)
+			local itemBtn = Instance.new("TextButton")
+			itemBtn.Name = "Island_" .. tostring(idx)
+			itemBtn.Size = UDim2.new(1, 0, 0, mobile and 28 or 24)
+			itemBtn.BackgroundColor3 = selected and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(36, 40, 52)
+			itemBtn.TextColor3 = Color3.new(1, 1, 1)
+			itemBtn.Font = Enum.Font.GothamBold
+			itemBtn.TextSize = mobile and 11 or 11
+			itemBtn.TextXAlignment = Enum.TextXAlignment.Left
+			itemBtn.Text = (selected and "▶ " or "  ") .. tostring(idx) .. ". " .. isl.name
+			itemBtn.BorderSizePixel = 0
+			itemBtn.Parent = islandListFrame
+			Instance.new("UICorner", itemBtn).CornerRadius = UDim.new(0, 5)
+			islandItemButtons[idx] = itemBtn
+
+			table.insert(connections, itemBtn.MouseButton1Click:Connect(function()
+				state.islandIdx = idx
+				for i2, b2 in ipairs(islandItemButtons) do
+					local sel2 = (i2 == state.islandIdx)
+					b2.BackgroundColor3 = sel2 and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(36, 40, 52)
+					b2.Text = (sel2 and "▶ " or "  ") .. tostring(i2) .. ". " .. islands[i2].name
+				end
+				saveState()
+			end))
+		end
+	end
+end
+
+for sNum = 1, 3 do
+	seaButtons[sNum] = addBtn(tpPage, "Sea " .. tostring(sNum), Color3.fromRGB(48, 54, 72), sNum, function()
+		state.detectedSea = sNum
+		state.islandIdx = 1
+		refreshSeaAndIslandUI(false)
+		saveState()
+	end)
+end
+
+flyIslandBtn = addBtn(tpPage, state.flyToIsland and "Fly To Island: ON" or "Fly To Island: OFF", state.flyToIsland and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 4, function()
+	state.flyToIsland = not state.flyToIsland
+	if state.flyToIsland then
+		state.chestFarm = false
+		state.npcFarm = false
+		state.fruitTp = false
+		targetNpcModel = nil
+		activeChestInst = nil
+	elseif not (state.chestFarm or state.npcFarm or state.fruitTp) then
+		flyGoalPos = nil
+	end
+	syncModeButtons()
+	saveState()
+end)
+
+islandListFrame = Instance.new("ScrollingFrame")
+islandListFrame.Name = "IslandList"
+islandListFrame.Size = UDim2.new(1, 0, 0, mobile and 86 or 104)
+islandListFrame.BackgroundColor3 = Color3.fromRGB(26, 29, 38)
+islandListFrame.BorderSizePixel = 0
+islandListFrame.ScrollBarThickness = mobile and 7 or 4
+islandListFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+islandListFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+islandListFrame.LayoutOrder = 5
+islandListFrame.Parent = tpPage
+Instance.new("UICorner", islandListFrame).CornerRadius = UDim.new(0, 6)
+
+local islandListLayout = Instance.new("UIListLayout")
+islandListLayout.FillDirection = Enum.FillDirection.Vertical
+islandListLayout.Padding = UDim.new(0, 3)
+islandListLayout.Parent = islandListFrame
+
+local islandPad = Instance.new("UIPadding")
+islandPad.PaddingTop = UDim.new(0, 4)
+islandPad.PaddingBottom = UDim.new(0, 4)
+islandPad.PaddingLeft = UDim.new(0, 4)
+islandPad.PaddingRight = UDim.new(0, 4)
+islandPad.Parent = islandListFrame
+
+local setPage = pages["Settings"]
+
+addSlider(setPage, "Fly Speed", 80, 600, state.flySpeed, 1, function(val)
+	state.flySpeed = val
+end)
+
+addSlider(setPage, "ESP Dist", 2000, 50000, state.espMaxDistance, 2, function(val)
+	state.espMaxDistance = val
+	refreshEspFast()
+end)
+
+addBtn(setPage, state.fpsBoost and "FPS Boost: ON" or "FPS Boost: OFF", state.fpsBoost and Color3.fromRGB(45, 110, 145) or Color3.fromRGB(80, 80, 95), 3, function(b)
+	state.fpsBoost = not state.fpsBoost
+	b.Text = state.fpsBoost and "FPS Boost: ON" or "FPS Boost: OFF"
+	b.BackgroundColor3 = state.fpsBoost and Color3.fromRGB(45, 110, 145) or Color3.fromRGB(80, 80, 95)
+	applyFpsBoost(state.fpsBoost)
+	saveState()
+end)
+
+addBtn(setPage, "Collapse Menu", Color3.fromRGB(75, 60, 110), 4, function()
+	state.minimized = true
+	bodyFrame.Visible = false
+	mainFrame.Size = UDim2.fromOffset(mobile and 230 or 215, topBarHeight)
+	minBtn.Text = "+"
+	saveState()
+end)
+
+addBtn(setPage, "Close & Clean", Color3.fromRGB(150, 48, 48), 5, function()
+	destroyHub()
+end)
+
+local function reapplyResponsiveLayout()
+	if not running or isDestroying then return end
+	menuWidth, menuHeight, cellWidth, cellHeight, tabWidth = computeLayoutMetrics()
+	topBarHeight = mobile and 36 or 32
+	topBar.Size = UDim2.new(1, 0, 0, topBarHeight)
+	bodyFrame.Size = UDim2.new(1, 0, 1, -topBarHeight)
+	bodyFrame.Position = UDim2.fromOffset(0, topBarHeight)
+
+	for _, p in pairs(pages) do
+		p.Size = UDim2.new(1, -16, 1, -(topBarHeight + 12))
+		p.Position = UDim2.fromOffset(8, topBarHeight + 6)
+		p.ScrollBarThickness = mobile and 7 or 4
+	end
+	for _, grid in pairs(pageGrids) do
+		grid.CellSize = UDim2.fromOffset(cellWidth, cellHeight)
+	end
+	for _, tBtn in pairs(tabButtons) do
+		tBtn.Size = UDim2.fromOffset(tabWidth, mobile and 30 or 28)
+		tBtn.TextSize = mobile and 11 or 12
+	end
+	if islandListFrame then
+		islandListFrame.Size = UDim2.new(1, 0, 0, mobile and 86 or 104)
+		islandListFrame.ScrollBarThickness = mobile and 7 or 4
+	end
+	if state.minimized then
+		mainFrame.Size = UDim2.fromOffset(mobile and 230 or 215, topBarHeight)
+	else
+		mainFrame.Size = UDim2.fromOffset(menuWidth, menuHeight)
+	end
+end
+
+local camRef = Workspace.CurrentCamera
+if camRef then
+	table.insert(connections, camRef:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+		task.defer(reapplyResponsiveLayout)
+	end))
+end
+
+table.insert(connections, Workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	local newCam = Workspace.CurrentCamera
+	if newCam then
+		table.insert(connections, newCam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			task.defer(reapplyResponsiveLayout)
+		end))
+		task.defer(reapplyResponsiveLayout)
+	end
+end))
+
+table.insert(connections, minBtn.MouseButton1Click:Connect(function()
+	state.minimized = not state.minimized
+	bodyFrame.Visible = not state.minimized
+	mainFrame.Size = state.minimized and UDim2.fromOffset(mobile and 230 or 215, topBarHeight) or UDim2.fromOffset(menuWidth, menuHeight)
+	minBtn.Text = state.minimized and "+" or "-"
+	saveState()
+end))
+
+table.insert(connections, closeBtn.MouseButton1Click:Connect(function()
+	destroyHub()
+end))
+
+table.insert(connections, player.CharacterAdded:Connect(function()
+	if running then
+		task.defer(function()
+			if not running then return end
+			refreshSeaAndIslandUI(true)
+			refreshEspFast()
+		end)
+	end
+end))
+
+refreshSeaAndIslandUI(true)
+applyFpsBoost(state.fpsBoost)
+scanWorldChunked()
+
+table.insert(connections, Workspace.DescendantAdded:Connect(function(obj)
+	if not running then return end
+	if isFruit(obj) or isChest(obj) then
+		task.defer(function()
+			if running and obj and obj.Parent then
+				registerCandidate(obj)
+			end
+		end)
+	end
+end))
+
+table.insert(connections, Workspace.DescendantRemoving:Connect(function(obj)
+	if not running then return end
+	if targetNpcModel == obj then
+		targetNpcModel = nil
+	end
+	if activeChestInst == obj then
+		activeChestInst = nil
+		activeChestClaimedAt = 0
+	end
+	if espCache[obj] then
+		clearEsp(obj)
+	end
+end))
+
+table.insert(connections, RunService.Stepped:Connect(function()
+	if not running then return end
+	if not (state.chestFarm or state.npcFarm or state.fruitTp or state.flyToIsland or flyGoalPos ~= nil) then
+		return
+	end
+	local char = player.Character
+	if not char then return end
+	for _, p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") and p.CanCollide then
+			p.CanCollide = false
+		end
+	end
+end))
+
+local lastTargetPick = 0
+local lastEspTick = 0
+local espInterval = mobile and 0.14 or 0.08
+
+table.insert(connections, RunService.Heartbeat:Connect(function(dt)
+	if not running then return end
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (root and hum and hum.Health > 0) then return end
+
+	local now = os.clock()
+
+	if state.espFruits and now - lastEspTick >= espInterval then
+		lastEspTick = now
+		refreshEspFast()
+	end
+
+	local activeNpcHrp = nil
+	local activeChestPart = nil
+
+	if now - lastTargetPick >= 0.12 then
+		lastTargetPick = now
+
+		if state.flyToIsland then
+			local islands = getCurrentIslands()
+			local isl = islands[state.islandIdx]
+			flyGoalPos = isl and isl.pos or nil
+			flyLookAt = isl and (isl.pos + Vector3.new(0, 0, -10)) or nil
+		elseif state.fruitTp then
+			local fPart = findFruitTarget()
+			flyGoalPos = fPart and (fPart.Position + Vector3.new(0, 2.5, 0)) or nil
+			flyLookAt = fPart and fPart.Position or nil
+		elseif state.chestFarm then
+			local cInst, cPart = findNearestChest(now)
+			if cInst and cPart then
+				activeChestPart = cPart
+				flyGoalPos = cPart.Position + Vector3.new(0, 2.5, 0)
+				flyLookAt = cPart.Position
+			else
+				flyGoalPos = nil
+				flyLookAt = nil
+			end
+		elseif state.npcFarm then
+			local okCur, _, curHrp = isValidAliveNpc(targetNpcModel)
+			if not okCur or (now - targetNpcAssignedAt > 35) then
+				local pickedNpc, nearestHrp = getNearestNPC()
+				targetNpcModel = pickedNpc
+				targetNpcAssignedAt = now
+				activeNpcHrp = nearestHrp
+			else
+				activeNpcHrp = curHrp
+			end
+
+			if not activeNpcHrp then
+				local pickedNpc, pickedHrp = getNearestNPC()
+				targetNpcModel = pickedNpc
+				targetNpcAssignedAt = now
+				activeNpcHrp = pickedHrp
+			end
+
+			if activeNpcHrp then
+				flyGoalPos = activeNpcHrp.Position + Vector3.new(0, 7, 0)
+				flyLookAt = activeNpcHrp.Position
+			else
+				flyGoalPos = nil
+				flyLookAt = nil
+			end
+		end
+	end
+
+	if state.npcFarm and not activeNpcHrp and targetNpcModel then
+		local okNpc, _, hrp = isValidAliveNpc(targetNpcModel)
+		if okNpc and hrp then
+			activeNpcHrp = hrp
+			flyGoalPos = hrp.Position + Vector3.new(0, 7, 0)
+			flyLookAt = hrp.Position
+		end
+	end
+
+	if state.chestFarm and not activeChestPart and activeChestInst then
+		if isChest(activeChestInst) and not isChestOnCooldown(activeChestInst, now) then
+			activeChestPart = getAnchor(activeChestInst)
+			if activeChestPart then
+				flyGoalPos = activeChestPart.Position + Vector3.new(0, 2.5, 0)
+				flyLookAt = activeChestPart.Position
+			end
+		end
+	end
+
+	if flyGoalPos then
+		local delta = flyGoalPos - root.Position
+		root.AssemblyLinearVelocity = Vector3.zero
+		if delta.Magnitude > 3.5 then
+			local step = math.min(delta.Magnitude, state.flySpeed * dt)
+			root.CFrame = CFrame.lookAt(root.Position + delta.Unit * step, flyLookAt or flyGoalPos)
+		else
+			root.CFrame = CFrame.lookAt(flyGoalPos, flyLookAt or flyGoalPos)
+			if not (state.fruitTp or state.chestFarm or state.npcFarm or state.flyToIsland) then
+				flyGoalPos = nil
+			end
+		end
+
+		if state.chestFarm and activeChestInst and activeChestPart and (activeChestPart.Position - root.Position).Magnitude <= 6 then
+			triggerChestCollect(activeChestInst, root)
+			markChestProcessed(activeChestInst, now, 12)
+			flyGoalPos = nil
+			flyLookAt = nil
+		end
+
+		if state.npcFarm and targetNpcModel and activeNpcHrp and (activeNpcHrp.Position - root.Position).Magnitude <= 14 then
+			if now - lastAttack >= state.attackCooldown then
+				lastAttack = now
+				attackNPC(targetNpcModel)
+			end
+		end
+	end
+end))
