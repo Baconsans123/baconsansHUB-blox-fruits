@@ -129,11 +129,6 @@ local function detectSea()
 end
 
 local WEAPON_MODES = { "Auto", "Melee", "Sword", "Fruit", "Gun" }
-local ATTACK_SPEED_PRESETS = {
-	{ name = "Fast", cd = 0.08 },
-	{ name = "Turbo", cd = 0.04 },
-	{ name = "Normal", cd = 0.16 },
-}
 
 local CHEST_COLLECT_RADIUS = 14
 local CHEST_APPROACH_OFFSET = Vector3.new(0, 3.2, 0)
@@ -143,11 +138,9 @@ local state = {
 	espFruits = true,
 	fruitTp = false,
 	chestFarm = false,
-	chestIslandHop = true,
 	npcFarm = false,
 	autoAttack = true,
-	attackCooldown = 0.08,
-	attackSpeedMode = "Fast",
+	attackCooldown = 0.06,
 	npcFilter = "",
 	weaponMode = "Auto",
 	flyToIsland = false,
@@ -161,8 +154,8 @@ local state = {
 }
 
 local PERSISTED_KEYS = {
-	"espFruits", "fruitTp", "chestFarm", "chestIslandHop", "npcFarm",
-	"autoAttack", "attackCooldown", "attackSpeedMode", "npcFilter", "weaponMode",
+	"espFruits", "fruitTp", "chestFarm", "npcFarm",
+	"autoAttack", "attackCooldown", "npcFilter", "weaponMode",
 	"flyToIsland", "flySpeed", "espMaxDistance", "fpsBoost",
 	"minimized", "activeTab", "islandIdx"
 }
@@ -444,10 +437,6 @@ local function findNearestChest(now)
 		return bestInst, bestPart, nil
 	end
 
-	if not state.chestIslandHop then
-		return nil, nil, nil
-	end
-
 	local islands = getCurrentIslands()
 	if #islands == 0 then
 		return nil, nil, nil
@@ -551,6 +540,84 @@ local function resolveFruitName(inst)
 	return inst.Name
 end
 
+local FRIENDLY_KEYWORDS = {
+	"shop", "quest", "vendor", "merchant", "dealer", "seller", "trader",
+	"citizen", "villager", "civilian", "townsperson", "resident",
+	"bank", "storage", "home", "spawn", "guide", "trainer", "sensei",
+	"captain", "barista", "bartender", "bloxy", "king", "queen", "npc"
+}
+
+local HOSTILE_KEYWORDS = {
+	"bandit", "pirate", "marine", "boss", "raider", "enemy", "mob",
+	"monster", "thug", "beast", "guard", "soldier", "brute", "fighter",
+	"assassin", "samurai", "ninja", "knight", "cultist", "criminal",
+	"outlaw", "mercenary", "fiend", "demon", "skeleton", "zombie", "ghost"
+}
+
+local function isHostileNpc(model)
+	if not model or not model:IsA("Model") then return false end
+
+	local okAttrHostile, attrHostile = pcall(function()
+		return model:GetAttribute("Hostile") or model:GetAttribute("IsEnemy") or model:GetAttribute("Enemy")
+	end)
+	if okAttrHostile and attrHostile == true then
+		return true
+	end
+
+	local okAttrFriendly, attrFriendly = pcall(function()
+		return model:GetAttribute("Friendly") or model:GetAttribute("IsFriendly") or model:GetAttribute("QuestGiver") or model:GetAttribute("Shop")
+	end)
+	if okAttrFriendly and attrFriendly == true then
+		return false
+	end
+
+	local lowerName = string.lower(model.Name)
+	for _, kw in ipairs(FRIENDLY_KEYWORDS) do
+		if string.find(lowerName, kw, 1, true) then
+			local hasExplicitHostileWord = false
+			for _, hkw in ipairs(HOSTILE_KEYWORDS) do
+				if string.find(lowerName, hkw, 1, true) then
+					hasExplicitHostileWord = true
+					break
+				end
+			end
+			if not hasExplicitHostileWord then
+				return false
+			end
+		end
+	end
+
+	for _, kw in ipairs(HOSTILE_KEYWORDS) do
+		if string.find(lowerName, kw, 1, true) then
+			return true
+		end
+	end
+
+	local parent = model.Parent
+	if parent then
+		local pName = string.lower(parent.Name)
+		if string.find(pName, "enem", 1, true) or string.find(pName, "hostile", 1, true) or string.find(pName, "mob", 1, true) or string.find(pName, "bandit", 1, true) then
+			return true
+		end
+		if string.find(pName, "friendly", 1, true) or string.find(pName, "npc", 1, true) or string.find(pName, "quest", 1, true) or string.find(pName, "shop", 1, true) then
+			return false
+		end
+	end
+
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("ClickDetector") or d:IsA("ProximityPrompt") or d:IsA("Dialog") then
+			return false
+		end
+	end
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum and hum.MaxHealth > 0 then
+		return true
+	end
+
+	return false
+end
+
 local function matchesNpcFilter(model)
 	local filter = string.lower(string.gsub(state.npcFilter or "", "^%s*(.-)%s*$", "%1"))
 	if filter == "" then
@@ -563,6 +630,7 @@ local function isValidAliveNpc(model)
 	if not model or not model.Parent or not model:IsA("Model") then return false end
 	if not model:IsDescendantOf(Workspace) then return false end
 	if Players:GetPlayerFromCharacter(model) then return false end
+	if not isHostileNpc(model) then return false end
 	if not matchesNpcFilter(model) then return false end
 	local hum = model:FindFirstChildOfClass("Humanoid")
 	local hrp = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
@@ -576,7 +644,7 @@ local function getNPCs()
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj:IsA("Humanoid") and obj.Health > 0 then
 			local model = obj.Parent
-			if model and model:IsA("Model") and not Players:GetPlayerFromCharacter(model) and matchesNpcFilter(model) then
+			if model and model:IsA("Model") and not Players:GetPlayerFromCharacter(model) and isHostileNpc(model) and matchesNpcFilter(model) then
 				if model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart then
 					table.insert(npcs, model)
 				end
@@ -655,7 +723,7 @@ pcall(function()
 end)
 
 local function attackNPC(npc)
-	if not state.autoAttack or not npc then return end
+	if not state.autoAttack or not isValidAliveNpc(npc) then return end
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (char and hum and hum.Health > 0) then return end
@@ -678,7 +746,7 @@ local function attackNPC(npc)
 	if not mobile and vimService and type(vimService.SendMouseButtonEvent) == "function" then
 		pcall(function()
 			vimService:SendMouseButtonEvent(0, 0, 0, true, game, 0)
-			task.delay(0.015, function()
+			task.delay(0.01, function()
 				pcall(function()
 					vimService:SendMouseButtonEvent(0, 0, 0, false, game, 0)
 				end)
@@ -1334,37 +1402,14 @@ chestFarmBtn = addBtn(farmPage, state.chestFarm and "Chest Farm: ON" or "Chest F
 	saveState()
 end)
 
-addBtn(farmPage, state.chestIslandHop and "Island Hop: ON" or "Island Hop: OFF", state.chestIslandHop and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 3, function(b)
-	state.chestIslandHop = not state.chestIslandHop
-	islandHopIdx = nil
-	b.Text = state.chestIslandHop and "Island Hop: ON" or "Island Hop: OFF"
-	b.BackgroundColor3 = state.chestIslandHop and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
-	saveState()
-end)
-
-addBtn(farmPage, state.autoAttack and "Auto Attack: ON" or "Auto Attack: OFF", state.autoAttack and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 4, function(b)
+addBtn(farmPage, state.autoAttack and "Auto Attack: ON" or "Auto Attack: OFF", state.autoAttack and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 3, function(b)
 	state.autoAttack = not state.autoAttack
 	b.Text = state.autoAttack and "Auto Attack: ON" or "Auto Attack: OFF"
 	b.BackgroundColor3 = state.autoAttack and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
 	saveState()
 end)
 
-addBtn(farmPage, "Speed: " .. tostring(state.attackSpeedMode), Color3.fromRGB(85, 62, 135), 5, function(b)
-	local idx = 1
-	for i, preset in ipairs(ATTACK_SPEED_PRESETS) do
-		if preset.name == state.attackSpeedMode then
-			idx = i
-			break
-		end
-	end
-	local nextPreset = ATTACK_SPEED_PRESETS[(idx % #ATTACK_SPEED_PRESETS) + 1]
-	state.attackSpeedMode = nextPreset.name
-	state.attackCooldown = nextPreset.cd
-	b.Text = "Speed: " .. nextPreset.name
-	saveState()
-end)
-
-addBtn(farmPage, "Weapon: " .. tostring(state.weaponMode), Color3.fromRGB(48, 65, 95), 6, function(b)
+addBtn(farmPage, "Weapon: " .. tostring(state.weaponMode), Color3.fromRGB(48, 65, 95), 4, function(b)
 	local idx = 1
 	for i, m in ipairs(WEAPON_MODES) do
 		if m == state.weaponMode then
@@ -1389,7 +1434,7 @@ filterBox.TextSize = 11
 filterBox.Text = state.npcFilter or ""
 filterBox.ClearTextOnFocus = false
 filterBox.BorderSizePixel = 0
-filterBox.LayoutOrder = 7
+filterBox.LayoutOrder = 5
 filterBox.Parent = farmPage
 Instance.new("UICorner", filterBox).CornerRadius = UDim.new(0, 6)
 
@@ -1703,7 +1748,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 	local activeNpcHrp = nil
 	local activeChestPart = nil
 
-	if now - lastTargetPick >= 0.08 then
+	if now - lastTargetPick >= 0.06 then
 		lastTargetPick = now
 
 		if state.flyToIsland then
@@ -1795,7 +1840,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 			flyLookAt = nil
 		end
 
-		if state.npcFarm and targetNpcModel and activeNpcHrp and (activeNpcHrp.Position - root.Position).Magnitude <= 14 then
+		if state.npcFarm and targetNpcModel and activeNpcHrp and (activeNpcHrp.Position - root.Position).Magnitude <= 15 then
 			if now - lastAttack >= state.attackCooldown then
 				lastAttack = now
 				attackNPC(targetNpcModel)
