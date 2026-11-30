@@ -76,7 +76,8 @@ local state = {
 	chestFarm = false,
 	fruitTp = false,
 	killAura = false,
-	auraRadius = 60,
+	auraRadius = 110,
+	farmHeight = 11,
 	targetMode = "Nearest",
 	selectedSlot = 1,
 	flySpeed = 180,
@@ -96,6 +97,7 @@ local connections = {}
 local running = true
 local isDestroying = false
 local isScanningWorld = false
+local modifiedHitboxes = {}
 
 local function getActiveSeaNumber()
 	if state.seaMode == "Sea 1" then return 1 end
@@ -115,13 +117,13 @@ local function getAnchor(inst)
 		local h = inst:FindFirstChild("Handle", true)
 		return (h and h:IsA("BasePart")) and h or inst:FindFirstChildWhichIsA("BasePart", true)
 	elseif inst:IsA("Model") then
-		return inst.PrimaryPart or inst:FindFirstChild("Handle", true) or inst:FindFirstChildWhichIsA("BasePart", true)
+		return inst.PrimaryPart or inst:FindFirstChild("HumanoidRootPart", true) or inst:FindFirstChild("Handle", true) or inst:FindFirstChildWhichIsA("BasePart", true)
 	end
 	return nil
 end
 
 local function getMobRootAndPos(model)
-	local root = model:FindFirstChild("HumanoidRootPart")
+	local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
 	if root and root:IsA("BasePart") then
 		return root, root.Position
 	end
@@ -141,21 +143,31 @@ local function isFruit(inst)
 	return false
 end
 
--- Строгая проверка именно сундуков без случайных пропов, дверей и кнопок
+local CHEST_NAME_PARTS = { "chest", "treasure", "loot", "crate", "golden", "silver", "iron", "diamond", "crystal", "rare" }
+
 local function isChestSpawned(inst)
 	if not inst or not inst.Parent or inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
 	if not (inst:IsA("Model") or inst:IsA("BasePart")) then return false end
 	if inst:FindFirstChildOfClass("Humanoid") then return false end
-	if inst:IsA("BasePart") and (inst.Size.X > 14 or inst.Size.Y > 14 or inst.Size.Z > 14) then return false end
+	if Players:GetPlayerFromCharacter(inst) or (inst.Parent and Players:GetPlayerFromCharacter(inst.Parent)) then return false end
+	if inst:IsA("BasePart") and (inst.Size.X > 16 or inst.Size.Y > 16 or inst.Size.Z > 16) then return false end
 
 	local n = string.lower(inst.Name)
-	if string.find(n, "door") or string.find(n, "gate") or string.find(n, "button") or string.find(n, "fruit") then
+	local parentName = inst.Parent and string.lower(inst.Parent.Name) or ""
+	if string.find(n, "door") or string.find(n, "gate") or string.find(n, "button") or string.find(n, "fruit") or string.find(n, "island") or string.find(n, "water") then
 		return false
 	end
 
-	local inChestsFolder = inst.Parent and string.lower(inst.Parent.Name) == "chests"
-	local hasChestWord = string.find(n, "chest") ~= nil
-	if not (inChestsFolder or hasChestWord) then
+	local inChestContainer = string.find(parentName, "chest") ~= nil or string.find(parentName, "loot") ~= nil
+	local matchesChestName = false
+	for _, kw in ipairs(CHEST_NAME_PARTS) do
+		if string.find(n, kw, 1, true) then
+			matchesChestName = true
+			break
+		end
+	end
+
+	if not (inChestContainer or matchesChestName) then
 		return false
 	end
 
@@ -175,15 +187,53 @@ local function isChestSpawned(inst)
 	return true
 end
 
--- Строго чужие враждебные мобы/NPC; себя и игроков никогда не трогаем
+local NON_HOSTILE_NPC_WORDS = {
+	"npc", "quest", "shop", "vendor", "dealer", "seller", "merchant",
+	"bloxy", "blox fruit gacha", "gacha", "awakener", "master", "trainer",
+	"sensei", "captain", "citizen", "villager", "civilian", "torturer",
+	"barista", "home point", "spawn", "teleporter", "boat", "ship", "gunsmith", "sword dealer"
+}
+
 local function isHostileMob(model, char)
 	if not model or model == char or model == player.Character then return false end
 	if model:IsDescendantOf(char) or char:IsDescendantOf(model) then return false end
 	if Players:GetPlayerFromCharacter(model) ~= nil then return false end
+
 	local hum = model:FindFirstChildOfClass("Humanoid")
-	if not (hum and hum.Health > 0) then return false end
+	if not (hum and hum.Health > 0 and hum.MaxHealth > 0) then return false end
+
+	local mName = string.lower(model.Name)
+	local pName = model.Parent and string.lower(model.Parent.Name) or ""
+	if string.find(pName, "npc") or string.find(pName, "quest") or string.find(pName, "shop") then
+		return false
+	end
+
+	for _, kw in ipairs(NON_HOSTILE_NPC_WORDS) do
+		if string.find(mName, kw, 1, true) then
+			return false
+		end
+	end
+
+	if model:GetAttribute("Friendly") == true or model:GetAttribute("NPC") == true or model:GetAttribute("QuestGiver") == true then
+		return false
+	end
+	if model:FindFirstChildWhichIsA("Dialog", true) then
+		return false
+	end
+
 	local root = getMobRootAndPos(model)
 	return root ~= nil
+end
+
+local function restoreHitboxes()
+	for part, origSize in pairs(modifiedHitboxes) do
+		if part and part.Parent and part:IsA("BasePart") then
+			pcall(function()
+				part.Size = origSize
+			end)
+		end
+	end
+	table.clear(modifiedHitboxes)
 end
 
 local espCache = {}
@@ -225,16 +275,18 @@ local function setEsp(inst, enabled, color, tag)
 		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 		hl.OutlineColor = Color3.new(1, 1, 1)
 		hl.OutlineTransparency = 0.15
-		hl.FillTransparency = 0.6
-		hl.Parent = inst
+		hl.FillTransparency = 0.55
+		hl.Adornee = inst
+		hl.Parent = gui
 
 		local bb = Instance.new("BillboardGui")
 		bb.Name = HUB_NAME .. "_ESP_BB"
 		bb.AlwaysOnTop = true
-		bb.Size = UDim2.fromOffset(130, 22)
+		bb.Size = UDim2.fromOffset(140, 22)
 		bb.StudsOffset = Vector3.new(0, 2.5, 0)
-		bb.MaxDistance = 12000
-		bb.Parent = part
+		bb.MaxDistance = 15000
+		bb.Adornee = part
+		bb.Parent = gui
 
 		local lbl = Instance.new("TextLabel")
 		lbl.Name = "Lbl"
@@ -242,7 +294,7 @@ local function setEsp(inst, enabled, color, tag)
 		lbl.BackgroundTransparency = 1
 		lbl.Font = Enum.Font.GothamBold
 		lbl.TextSize = 12
-		lbl.TextStrokeTransparency = 0.25
+		lbl.TextStrokeTransparency = 0.2
 		lbl.Parent = bb
 
 		entry = { hl = hl, bb = bb, lbl = lbl }
@@ -265,8 +317,8 @@ end
 local function refreshEsp()
 	if not running then return end
 	for inst, _ in pairs(espCache) do
-		if not inst.Parent then
-			espCache[inst] = nil
+		if not inst or not inst.Parent then
+			clearEsp(inst)
 		elseif isFruit(inst) then
 			setEsp(inst, state.espFruits, Color3.fromRGB(255, 220, 70), "[F]")
 		elseif isChestSpawned(inst) then
@@ -313,7 +365,7 @@ local function scanWorldChunked()
 			local char = player.Character
 
 			local desc = Workspace:GetDescendants()
-			local batchSize = isMobileDevice() and 220 or 350
+			local batchSize = isMobileDevice() and 240 or 400
 
 			for i = 1, #desc do
 				if not running then break end
@@ -371,7 +423,6 @@ local function isSlotMatch(tool, slot)
 		if hasKeyword(n, STYLE_KEYWORDS) then
 			return true
 		end
-		-- Если это не фрукт и не меч, в слоте стиля боя считаем подходящим кандидатом
 		if not hasKeyword(n, FRUIT_KEYWORDS) and not hasKeyword(n, SWORD_KEYWORDS) then
 			return true
 		end
@@ -406,7 +457,6 @@ local function findSelectedTool()
 		end
 	end
 
-	-- Сначала строгий поиск по ключевым словам стиля / фрукта / меча
 	for _, t in ipairs(ordered) do
 		local n = string.lower(t.Name)
 		if state.selectedSlot == 1 and hasKeyword(n, STYLE_KEYWORDS) then
@@ -421,7 +471,6 @@ local function findSelectedTool()
 		end
 	end
 
-	-- Запасной вариант: для стиля боя — любой инструмент, который не фрукт и не меч
 	if state.selectedSlot == 1 then
 		for _, t in ipairs(ordered) do
 			local n = string.lower(t.Name)
@@ -468,7 +517,7 @@ local function getAttackRemotes()
 		for _, rem in ipairs(ReplicatedStorage:GetDescendants()) do
 			if rem:IsA("RemoteEvent") then
 				local rn = string.lower(rem.Name)
-				if (string.find(rn, "attack") or string.find(rn, "combat") or string.find(rn, "punch") or string.find(rn, "swing") or string.find(rn, "skill"))
+				if (string.find(rn, "attack") or string.find(rn, "combat") or string.find(rn, "punch") or string.find(rn, "swing") or string.find(rn, "skill") or string.find(rn, "hit"))
 					and not string.find(rn, "takedamage") and not string.find(rn, "hurt") and not string.find(rn, "health") then
 					table.insert(attackRemotes, rem)
 				end
@@ -480,7 +529,10 @@ end
 
 local lastAuraSwing = 0
 local function stepKillAura()
-	if not state.killAura or not running then return end
+	if not state.killAura or not running then
+		restoreHitboxes()
+		return
+	end
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -490,44 +542,59 @@ local function stepKillAura()
 	for i = #enemyList, 1, -1 do
 		local mob = enemyList[i]
 		local mHum = mob and mob:FindFirstChildOfClass("Humanoid")
-		local mPos = nil
+		local mRoot, mPos = nil, nil
 		if mob and mob.Parent and isHostileMob(mob, char) and mHum and mHum.Health > 0 then
-			local _, pos = getMobRootAndPos(mob)
-			mPos = pos
+			mRoot, mPos = getMobRootAndPos(mob)
 		end
 		if not mPos then
 			table.remove(enemyList, i)
 		else
 			local dist = (mPos - root.Position).Magnitude
 			if dist <= state.auraRadius then
-				table.insert(targetsInRadius, { model = mob, pos = mPos, dist = dist })
+				table.insert(targetsInRadius, { model = mob, root = mRoot, pos = mPos, dist = dist })
 			end
 		end
 	end
 
-	if #targetsInRadius == 0 then return end
+	if #targetsInRadius == 0 then
+		restoreHitboxes()
+		return
+	end
 
 	equipSelectedOnce(false)
 
 	local now = os.clock()
-	if now - lastAuraSwing >= 0.2 then
+	if now - lastAuraSwing >= 0.16 then
 		lastAuraSwing = now
 		local equipped = char:FindFirstChildOfClass("Tool")
-		if equipped then
-			pcall(function()
-				equipped:Activate()
-			end)
-		end
-
 		local remotes = getAttackRemotes()
+
 		for _, entry in ipairs(targetsInRadius) do
-			if entry.model ~= char and not entry.model:IsDescendantOf(char) then
+			if entry.model ~= char and not entry.model:IsDescendantOf(char) and entry.root and entry.root:IsA("BasePart") then
+				if not modifiedHitboxes[entry.root] then
+					modifiedHitboxes[entry.root] = entry.root.Size
+				end
+				pcall(function()
+					entry.root.CanCollide = false
+					entry.root.Size = Vector3.new(8, 8, 8)
+					if entry.dist > 14 then
+						local belowPos = root.Position - Vector3.new(0, math.max(state.farmHeight - 2, 5), 0)
+						entry.root.CFrame = CFrame.new(belowPos)
+					end
+				end)
+
+				if equipped then
+					pcall(function()
+						equipped:Activate()
+					end)
+				end
+
 				for _, rem in ipairs(remotes) do
 					pcall(function()
-						rem:FireServer(entry.model, entry.pos)
+						rem:FireServer(entry.model, entry.root.Position)
 					end)
 					pcall(function()
-						rem:FireServer(entry.pos)
+						rem:FireServer(entry.root.Position)
 					end)
 				end
 			end
@@ -688,6 +755,8 @@ local function destroyHub()
 	flyGoalPos = nil
 	flyLookAt = nil
 
+	restoreHitboxes()
+
 	for _, conn in ipairs(connections) do
 		pcall(function()
 			conn:Disconnect()
@@ -776,7 +845,6 @@ closeBtn.BorderSizePixel = 0
 closeBtn.Parent = topBar
 Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 5)
 
--- Плавный драг без рывков и поворотов меню на телефоне
 local dragging = false
 local dragInputObj = nil
 local dragStartPos = Vector2.zero
@@ -933,7 +1001,7 @@ local function addSlider(parent, labelText, minVal, maxVal, currentVal, order, o
 
 	local track = Instance.new("TextButton")
 	track.Size = UDim2.new(1, -12, 0, mobile and 10 or 8)
-	track.Position = UDim2.fromOffset(6, 19)
+	track.Position = UDim2.fromOffset(6, mobile and 19 or 19)
 	track.BackgroundColor3 = Color3.fromRGB(65, 72, 95)
 	track.Text = ""
 	track.BorderSizePixel = 0
@@ -1020,10 +1088,12 @@ addBtn(farmPage, "KillAura: OFF", Color3.fromRGB(130, 48, 48), 5, function(b)
 	if state.killAura then
 		equipSelectedOnce(true)
 		scanWorldChunked()
+	else
+		restoreHitboxes()
 	end
 end)
 
-addSlider(farmPage, "Aura Radius", 10, 120, state.auraRadius, 6, function(val)
+addSlider(farmPage, "Aura Radius", 20, 250, state.auraRadius, 6, function(val)
 	state.auraRadius = val
 end)
 
@@ -1033,6 +1103,7 @@ addBtn(espPage, "ESP Fruits: ON", Color3.fromRGB(45, 135, 80), 1, function(b)
 	state.espFruits = not state.espFruits
 	b.Text = state.espFruits and "ESP Fruits: ON" or "ESP Fruits: OFF"
 	b.BackgroundColor3 = state.espFruits and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	if state.espFruits then scanWorldChunked() end
 	refreshEsp()
 end)
 
@@ -1040,7 +1111,8 @@ addBtn(espPage, "ESP Chests: OFF", Color3.fromRGB(130, 48, 48), 2, function(b)
 	state.espChests = not state.espChests
 	b.Text = state.espChests and "ESP Chests: ON" or "ESP Chests: OFF"
 	b.BackgroundColor3 = state.espChests and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
-	if state.espChests then scanWorldChunked() else refreshEsp() end
+	if state.espChests then scanWorldChunked() end
+	refreshEsp()
 end)
 
 addBtn(espPage, "ESP Players: OFF", Color3.fromRGB(130, 48, 48), 3, function(b)
@@ -1101,21 +1173,25 @@ addSlider(setPage, "Fly Speed", 50, 450, state.flySpeed, 1, function(val)
 	state.flySpeed = val
 end)
 
-addBtn(setPage, "FPS Boost: OFF", Color3.fromRGB(80, 80, 95), 2, function(b)
+addSlider(setPage, "Farm Height", 6, 22, state.farmHeight, 2, function(val)
+	state.farmHeight = val
+end)
+
+addBtn(setPage, "FPS Boost: OFF", Color3.fromRGB(80, 80, 95), 3, function(b)
 	state.fpsBoost = not state.fpsBoost
 	b.Text = state.fpsBoost and "FPS Boost: ON" or "FPS Boost: OFF"
 	b.BackgroundColor3 = state.fpsBoost and Color3.fromRGB(45, 110, 145) or Color3.fromRGB(80, 80, 95)
 	applyFpsBoost(state.fpsBoost)
 end)
 
-addBtn(setPage, "Collapse Menu", Color3.fromRGB(75, 60, 110), 3, function()
+addBtn(setPage, "Collapse Menu", Color3.fromRGB(75, 60, 110), 4, function()
 	state.minimized = true
 	bodyFrame.Visible = false
 	mainFrame.Size = UDim2.fromOffset(215, 32)
 	minBtn.Text = "+"
 end)
 
-addBtn(setPage, "Close & Clean", Color3.fromRGB(150, 48, 48), 4, function()
+addBtn(setPage, "Close & Clean", Color3.fromRGB(150, 48, 48), 5, function()
 	destroyHub()
 end)
 
@@ -1209,7 +1285,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 			flyLookAt = cPart and cPart.Position or nil
 		elseif state.autoFarmNpc then
 			local npcPos = findNpcTarget()
-			flyGoalPos = npcPos and (npcPos + Vector3.new(0, 8, 0)) or nil
+			flyGoalPos = npcPos and (npcPos + Vector3.new(0, state.farmHeight, 0)) or nil
 			flyLookAt = npcPos
 		end
 	end
