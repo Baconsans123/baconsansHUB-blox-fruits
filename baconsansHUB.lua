@@ -3,8 +3,10 @@ local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
+local HttpService = game:GetService("HttpService")
 
 local HUB_NAME = "baconsansHUB"
+local CONFIG_FILE = HUB_NAME .. "_config.json"
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
@@ -116,8 +118,8 @@ local state = {
 	targetMode = "Nearest",
 	selectedSlot = 1,
 	flySpeed = 240,
-	espFruits = true,
-	espChests = true,
+	espLoot = true,
+	espTopMetal = true,
 	espPlayers = false,
 	espMaxDistance = 50000,
 	fpsBoost = false,
@@ -127,13 +129,87 @@ local state = {
 	islandIdx = 1,
 }
 
+local PERSISTED_KEYS = {
+	"autoFarmNpc", "chestFarm", "fruitTp", "flyToIsland", "killAura",
+	"auraRadius", "farmHeight", "targetMode", "selectedSlot", "flySpeed",
+	"espLoot", "espTopMetal", "espPlayers", "espMaxDistance", "fpsBoost",
+	"minimized", "activeTab", "islandIdx"
+}
+
+local function loadSavedState()
+	local decoded = nil
+
+	if type(isfile) == "function" and type(readfile) == "function" then
+		local okFile, exists = pcall(isfile, CONFIG_FILE)
+		if okFile and exists then
+			local okRead, raw = pcall(readfile, CONFIG_FILE)
+			if okRead and type(raw) == "string" and raw ~= "" then
+				local okJson, tbl = pcall(function()
+					return HttpService:JSONDecode(raw)
+				end)
+				if okJson and type(tbl) == "table" then
+					decoded = tbl
+				end
+			end
+		end
+	end
+
+	if not decoded then
+		local rawAttr = player:GetAttribute(HUB_NAME .. "_SavedState")
+		if type(rawAttr) == "string" and rawAttr ~= "" then
+			local okJson, tbl = pcall(function()
+				return HttpService:JSONDecode(rawAttr)
+			end)
+			if okJson and type(tbl) == "table" then
+				decoded = tbl
+			end
+		end
+	end
+
+	if not decoded and type(shared) == "table" and type(shared[HUB_NAME .. "_SavedState"]) == "table" then
+		decoded = shared[HUB_NAME .. "_SavedState"]
+	end
+
+	if type(decoded) == "table" then
+		for _, k in ipairs(PERSISTED_KEYS) do
+			if decoded[k] ~= nil and type(decoded[k]) == type(state[k]) then
+				state[k] = decoded[k]
+			end
+		end
+	end
+end
+
+local isDestroying = false
+local function saveState()
+	if isDestroying then return end
+	local payload = {}
+	for _, k in ipairs(PERSISTED_KEYS) do
+		payload[k] = state[k]
+	end
+
+	local okEnc, encoded = pcall(function()
+		return HttpService:JSONEncode(payload)
+	end)
+	if not okEnc or type(encoded) ~= "string" then return end
+
+	if type(writefile) == "function" then
+		pcall(writefile, CONFIG_FILE, encoded)
+	end
+	pcall(function()
+		player:SetAttribute(HUB_NAME .. "_SavedState", encoded)
+	end)
+	if type(shared) == "table" then
+		shared[HUB_NAME .. "_SavedState"] = payload
+	end
+end
+
+loadSavedState()
 state.detectedSea = detectSea()
 
 local lockedTool = nil
 local lastEquippedSlot = 0
 local connections = {}
 local running = true
-local isDestroying = false
 local isScanningWorld = false
 local claimedChests = {}
 local currentChestTarget = nil
@@ -229,7 +305,6 @@ local function isGenericName(str)
 	return GENERIC_FRUIT_NAMES[clean] == true
 end
 
--- Пробует достать реальное название заспавненного фрукта из атрибутов, значений или вложенных деталей
 local function resolveFruitName(inst)
 	if not inst or not inst.Parent then return "Fruit" end
 
@@ -262,6 +337,55 @@ local function resolveFruitName(inst)
 	end
 
 	return inst.Name
+end
+
+local function isTopMetal(inst)
+	if not inst or not inst.Parent or inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
+	if not inst:IsDescendantOf(Workspace) then return false end
+	if isInAnyPlayerInventoryOrChar(inst) then return false end
+	if not (inst:IsA("Model") or inst:IsA("Tool") or inst:IsA("BasePart") or inst:IsA("Folder")) then return false end
+	if inst:FindFirstChildOfClass("Humanoid") then return false end
+
+	local n = string.lower(inst.Name)
+	local pName = inst.Parent and string.lower(inst.Parent.Name) or ""
+	if string.find(n, "top metal", 1, true) or string.find(n, "topmetal", 1, true) or string.find(pName, "top metal", 1, true) then
+		return getAnchor(inst) ~= nil
+	end
+	return false
+end
+
+local function isLootItem(inst)
+	if not inst or not inst.Parent or inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
+	if not inst:IsDescendantOf(Workspace) then return false end
+	if isInAnyPlayerInventoryOrChar(inst) then return false end
+	if isTopMetal(inst) then return false end
+	if not (inst:IsA("Model") or inst:IsA("Tool") or inst:IsA("BasePart")) then return false end
+	if inst:FindFirstChildOfClass("Humanoid") then return false end
+	if Players:GetPlayerFromCharacter(inst) or (inst.Parent and Players:GetPlayerFromCharacter(inst.Parent)) then return false end
+	if inst:IsA("BasePart") and (inst.Size.X > 18 or inst.Size.Y > 18 or inst.Size.Z > 18) then return false end
+
+	if isFruit(inst) then
+		return true
+	end
+
+	local n = string.lower(inst.Name)
+	local pName = inst.Parent and string.lower(inst.Parent.Name) or ""
+
+	if string.find(pName, "loot", 1, true) or string.find(pName, "drop", 1, true) or string.find(pName, "item", 1, true) then
+		return getAnchor(inst) ~= nil
+	end
+
+	if string.find(n, "loot", 1, true) or string.find(n, "drop", 1, true) or string.find(n, "scrap", 1, true)
+		or string.find(n, "metal", 1, true) or string.find(n, "key", 1, true) or string.find(n, "orb", 1, true)
+		or string.find(n, "core", 1, true) or string.find(n, "relic", 1, true) or string.find(n, "gem", 1, true) then
+		return getAnchor(inst) ~= nil
+	end
+
+	if inst:IsA("Tool") and inst:FindFirstChild("Handle", true) then
+		return true
+	end
+
+	return false
 end
 
 local function isChestSpawned(inst)
@@ -341,6 +465,8 @@ local function isHostileMob(model, char)
 end
 
 local espCache = {}
+local lootList = {}
+local metalList = {}
 local fruitList = {}
 local chestList = {}
 local enemyList = {}
@@ -361,31 +487,59 @@ local function clearAllEsp()
 	table.clear(espCache)
 end
 
-local function setEsp(inst, enabled, color, tag, maxDist, customName)
-	if not enabled or not running then
+local function updateSingleEsp(inst, rootPos)
+	if not running then
 		clearEsp(inst)
 		return
 	end
+	if not inst or not inst.Parent or not inst:IsDescendantOf(Workspace) then
+		clearEsp(inst)
+		return
+	end
+
+	local enabled = false
+	local color = nil
+	local tag = ""
+	local displayName = inst.Name
+
+	if isTopMetal(inst) then
+		enabled = state.espTopMetal
+		color = Color3.fromRGB(95, 205, 255)
+		tag = "[M]"
+	elseif Players:GetPlayerFromCharacter(inst) then
+		enabled = state.espPlayers
+		color = Color3.fromRGB(255, 75, 75)
+		tag = "[P]"
+	elseif isLootItem(inst) then
+		enabled = state.espLoot
+		color = isFruit(inst) and Color3.fromRGB(255, 220, 70) or Color3.fromRGB(85, 255, 140)
+		tag = "[L]"
+		if isFruit(inst) then
+			displayName = resolveFruitName(inst)
+		end
+	end
+
+	if not enabled or not color then
+		clearEsp(inst)
+		return
+	end
+
 	local part = getAnchor(inst)
 	if not part then
 		clearEsp(inst)
 		return
 	end
 
-	local limitDist = maxDist or state.espMaxDistance
-	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local limitDist = state.espMaxDistance
 	local distText = ""
-	if root then
-		local d = math.floor((part.Position - root.Position).Magnitude)
+	if rootPos then
+		local d = math.floor((part.Position - rootPos).Magnitude)
 		if d > limitDist then
 			clearEsp(inst)
 			return
 		end
 		distText = " [" .. tostring(d) .. "m]"
 	end
-
-	local displayName = customName or inst.Name
 
 	local entry = espCache[inst]
 	if not entry then
@@ -401,7 +555,7 @@ local function setEsp(inst, enabled, color, tag, maxDist, customName)
 		local bb = Instance.new("BillboardGui")
 		bb.Name = HUB_NAME .. "_ESP_BB"
 		bb.AlwaysOnTop = true
-		bb.Size = UDim2.fromOffset(185, 22)
+		bb.Size = UDim2.fromOffset(190, 22)
 		bb.StudsOffset = Vector3.new(0, 2.5, 0)
 		bb.MaxDistance = limitDist
 		bb.Adornee = part
@@ -434,42 +588,79 @@ local function setEsp(inst, enabled, color, tag, maxDist, customName)
 	end
 end
 
-local function refreshEsp()
+local function refreshEspFast()
 	if not running then return end
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local rootPos = root and root.Position or nil
+
 	for inst, _ in pairs(espCache) do
-		if not inst or not inst.Parent then
-			clearEsp(inst)
-		elseif isFruit(inst) then
-			setEsp(inst, state.espFruits, Color3.fromRGB(255, 220, 70), "[F]", state.espMaxDistance, resolveFruitName(inst))
-		elseif isChestSpawned(inst) then
-			setEsp(inst, state.espChests, Color3.fromRGB(85, 255, 140), "[C]", state.espMaxDistance)
-		elseif Players:GetPlayerFromCharacter(inst) then
-			setEsp(inst, state.espPlayers, Color3.fromRGB(255, 75, 75), "[P]", state.espMaxDistance)
-		else
-			clearEsp(inst)
+		updateSingleEsp(inst, rootPos)
+	end
+
+	if state.espLoot then
+		for i = #lootList, 1, -1 do
+			local obj = lootList[i]
+			if obj and obj.Parent and isLootItem(obj) then
+				updateSingleEsp(obj, rootPos)
+			else
+				clearEsp(obj)
+				table.remove(lootList, i)
+			end
 		end
 	end
 
-	if state.espFruits then
-		for _, obj in ipairs(fruitList) do
-			if obj and obj.Parent and isFruit(obj) then
-				setEsp(obj, true, Color3.fromRGB(255, 220, 70), "[F]", state.espMaxDistance, resolveFruitName(obj))
+	if state.espTopMetal then
+		for i = #metalList, 1, -1 do
+			local obj = metalList[i]
+			if obj and obj.Parent and isTopMetal(obj) then
+				updateSingleEsp(obj, rootPos)
+			else
+				clearEsp(obj)
+				table.remove(metalList, i)
 			end
 		end
 	end
-	if state.espChests then
-		for _, obj in ipairs(chestList) do
-			if obj and obj.Parent and isChestSpawned(obj) then
-				setEsp(obj, true, Color3.fromRGB(85, 255, 140), "[C]", state.espMaxDistance)
-			end
-		end
-	end
+
 	if state.espPlayers then
 		for _, plr in ipairs(Players:GetPlayers()) do
 			if plr ~= player and plr.Character then
-				setEsp(plr.Character, true, Color3.fromRGB(255, 75, 75), "[P]", state.espMaxDistance)
+				updateSingleEsp(plr.Character, rootPos)
 			end
 		end
+	end
+end
+
+local function registerCandidate(obj)
+	if not running or not obj or not obj.Parent then return end
+	if isTopMetal(obj) then
+		table.insert(metalList, obj)
+		if state.espTopMetal then
+			local char = player.Character
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			updateSingleEsp(obj, root and root.Position or nil)
+		end
+		return
+	end
+	if isLootItem(obj) then
+		table.insert(lootList, obj)
+		if isFruit(obj) then
+			table.insert(fruitList, obj)
+		end
+		if state.espLoot then
+			local char = player.Character
+			local root = char and char:FindFirstChild("HumanoidRootPart")
+			updateSingleEsp(obj, root and root.Position or nil)
+		end
+		return
+	end
+	if isChestSpawned(obj) then
+		table.insert(chestList, obj)
+		return
+	end
+	local char = player.Character
+	if obj:IsA("Model") and char and isHostileMob(obj, char) then
+		table.insert(enemyList, obj)
 	end
 end
 
@@ -479,6 +670,8 @@ local function scanWorldChunked()
 
 	task.spawn(function()
 		local ok, err = pcall(function()
+			local newLoot = {}
+			local newMetal = {}
 			local newFruits = {}
 			local newChests = {}
 			local newEnemies = {}
@@ -494,14 +687,19 @@ local function scanWorldChunked()
 			end
 
 			local desc = Workspace:GetDescendants()
-			local batchSize = isMobileDevice() and 240 or 400
+			local batchSize = isMobileDevice() and 260 or 450
 
 			for i = 1, #desc do
 				if not running then break end
 				local obj = desc[i]
 				if obj and obj.Parent then
-					if isFruit(obj) then
-						table.insert(newFruits, obj)
+					if isTopMetal(obj) then
+						table.insert(newMetal, obj)
+					elseif isLootItem(obj) then
+						table.insert(newLoot, obj)
+						if isFruit(obj) then
+							table.insert(newFruits, obj)
+						end
 					elseif isChestSpawned(obj) then
 						table.insert(newChests, obj)
 					elseif obj:IsA("Model") and char and isHostileMob(obj, char) then
@@ -517,10 +715,12 @@ local function scanWorldChunked()
 			end
 
 			if running then
+				lootList = newLoot
+				metalList = newMetal
 				fruitList = newFruits
 				chestList = newChests
 				enemyList = newEnemies
-				refreshEsp()
+				refreshEspFast()
 			end
 		end)
 
@@ -866,13 +1066,14 @@ local function applyFpsBoost(enable)
 			settings().Rendering.QualityLevel = enable and Enum.QualityLevel.Level01 or Enum.QualityLevel.Automatic
 		end
 	end)
-	refreshEsp()
+	refreshEspFast()
 end
 
 local activeGui = gui
 
 local function destroyHub()
 	if isDestroying then return end
+	saveState()
 	isDestroying = true
 	running = false
 
@@ -896,6 +1097,8 @@ local function destroyHub()
 	table.clear(connections)
 
 	clearAllEsp()
+	table.clear(lootList)
+	table.clear(metalList)
 	table.clear(fruitList)
 	table.clear(chestList)
 	table.clear(enemyList)
@@ -925,7 +1128,7 @@ local tabWidth = mobile and 89 or 105
 
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = HUB_NAME .. "_Frame"
-mainFrame.Size = UDim2.fromOffset(menuWidth, menuHeight)
+mainFrame.Size = state.minimized and UDim2.fromOffset(215, 32) or UDim2.fromOffset(menuWidth, menuHeight)
 mainFrame.Position = UDim2.new(0.5, -math.floor(menuWidth / 2), 0.5, -math.floor(menuHeight / 2))
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 mainFrame.BorderSizePixel = 0
@@ -959,7 +1162,7 @@ minBtn.BackgroundColor3 = Color3.fromRGB(65, 72, 92)
 minBtn.TextColor3 = Color3.new(1, 1, 1)
 minBtn.Font = Enum.Font.GothamBold
 minBtn.TextSize = 14
-minBtn.Text = "-"
+minBtn.Text = state.minimized and "+" or "-"
 minBtn.BorderSizePixel = 0
 minBtn.Parent = topBar
 Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 5)
@@ -1029,6 +1232,7 @@ bodyFrame.Name = "Body"
 bodyFrame.Size = UDim2.new(1, 0, 1, -32)
 bodyFrame.Position = UDim2.fromOffset(0, 32)
 bodyFrame.BackgroundTransparency = 1
+bodyFrame.Visible = not state.minimized
 bodyFrame.Parent = mainFrame
 
 local tabBar = Instance.new("Frame")
@@ -1075,6 +1279,7 @@ local function switchTab(tabName)
 	for name, btn in pairs(tabButtons) do
 		btn.BackgroundColor3 = (name == tabName) and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(38, 42, 54)
 	end
+	saveState()
 end
 
 for _, tabName in ipairs({ "Farm", "ESP", "Teleport", "Settings" }) do
@@ -1171,15 +1376,16 @@ local function addSlider(parent, labelText, minVal, maxVal, currentVal, order, o
 	end))
 
 	table.insert(connections, UserInputService.InputEnded:Connect(function(input)
-		if input == dragInputObj or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if isDraggingSlider and (input == dragInputObj or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
 			isDraggingSlider = false
+			saveState()
 		end
 	end))
 end
 
 local farmPage = pages["Farm"]
 
-addBtn(farmPage, "NPC Farm: OFF", Color3.fromRGB(130, 48, 48), 1, function(b)
+local npcBtn = addBtn(farmPage, state.autoFarmNpc and "NPC Farm: ON" or "NPC Farm: OFF", state.autoFarmNpc and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 1, function(b)
 	state.autoFarmNpc = not state.autoFarmNpc
 	if state.autoFarmNpc then
 		state.chestFarm = false
@@ -1191,9 +1397,10 @@ addBtn(farmPage, "NPC Farm: OFF", Color3.fromRGB(130, 48, 48), 1, function(b)
 	end
 	b.Text = state.autoFarmNpc and "NPC Farm: ON" or "NPC Farm: OFF"
 	b.BackgroundColor3 = state.autoFarmNpc and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	saveState()
 end)
 
-addBtn(farmPage, "Chest Farm: OFF", Color3.fromRGB(130, 48, 48), 2, function(b)
+local chestBtn = addBtn(farmPage, state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF", state.chestFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 2, function(b)
 	state.chestFarm = not state.chestFarm
 	if state.chestFarm then
 		state.autoFarmNpc = false
@@ -1209,11 +1416,13 @@ addBtn(farmPage, "Chest Farm: OFF", Color3.fromRGB(130, 48, 48), 2, function(b)
 	end
 	b.Text = state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF"
 	b.BackgroundColor3 = state.chestFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	saveState()
 end)
 
 addBtn(farmPage, "Target: " .. state.targetMode, Color3.fromRGB(55, 62, 82), 3, function(b)
 	state.targetMode = (state.targetMode == "Nearest") and "Level" or "Nearest"
 	b.Text = "Target: " .. state.targetMode
+	saveState()
 end)
 
 local SLOT_NAMES = { "1: Style", "2: Fruit", "3: Sword" }
@@ -1223,9 +1432,10 @@ addBtn(farmPage, "Item: " .. SLOT_NAMES[state.selectedSlot], Color3.fromRGB(55, 
 	lastEquippedSlot = 0
 	b.Text = "Item: " .. SLOT_NAMES[state.selectedSlot]
 	equipSelectedOnce(true)
+	saveState()
 end)
 
-addBtn(farmPage, "KillAura: OFF", Color3.fromRGB(130, 48, 48), 5, function(b)
+addBtn(farmPage, state.killAura and "KillAura: ON" or "KillAura: OFF", state.killAura and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 5, function(b)
 	state.killAura = not state.killAura
 	b.Text = state.killAura and "KillAura: ON" or "KillAura: OFF"
 	b.BackgroundColor3 = state.killAura and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
@@ -1233,6 +1443,7 @@ addBtn(farmPage, "KillAura: OFF", Color3.fromRGB(130, 48, 48), 5, function(b)
 		equipSelectedOnce(true)
 		scanWorldChunked()
 	end
+	saveState()
 end)
 
 addSlider(farmPage, "Aura Radius", 20, 250, state.auraRadius, 6, function(val)
@@ -1241,32 +1452,35 @@ end)
 
 local espPage = pages["ESP"]
 
-addBtn(espPage, "ESP Fruits: ON", Color3.fromRGB(45, 135, 80), 1, function(b)
-	state.espFruits = not state.espFruits
-	b.Text = state.espFruits and "ESP Fruits: ON" or "ESP Fruits: OFF"
-	b.BackgroundColor3 = state.espFruits and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
-	if state.espFruits then scanWorldChunked() end
-	refreshEsp()
+addBtn(espPage, state.espLoot and "ESP Loot: ON" or "ESP Loot: OFF", state.espLoot and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 1, function(b)
+	state.espLoot = not state.espLoot
+	b.Text = state.espLoot and "ESP Loot: ON" or "ESP Loot: OFF"
+	b.BackgroundColor3 = state.espLoot and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	if state.espLoot then scanWorldChunked() end
+	refreshEspFast()
+	saveState()
 end)
 
-addBtn(espPage, "ESP Chests: ON", Color3.fromRGB(45, 135, 80), 2, function(b)
-	state.espChests = not state.espChests
-	b.Text = state.espChests and "ESP Chests: ON" or "ESP Chests: OFF"
-	b.BackgroundColor3 = state.espChests and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
-	if state.espChests then scanWorldChunked() end
-	refreshEsp()
+addBtn(espPage, state.espTopMetal and "ESP Top Metal: ON" or "ESP Top Metal: OFF", state.espTopMetal and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 2, function(b)
+	state.espTopMetal = not state.espTopMetal
+	b.Text = state.espTopMetal and "ESP Top Metal: ON" or "ESP Top Metal: OFF"
+	b.BackgroundColor3 = state.espTopMetal and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	if state.espTopMetal then scanWorldChunked() end
+	refreshEspFast()
+	saveState()
 end)
 
-addBtn(espPage, "ESP Players: OFF", Color3.fromRGB(130, 48, 48), 3, function(b)
+addBtn(espPage, state.espPlayers and "ESP Players: ON" or "ESP Players: OFF", state.espPlayers and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 3, function(b)
 	state.espPlayers = not state.espPlayers
 	b.Text = state.espPlayers and "ESP Players: ON" or "ESP Players: OFF"
 	b.BackgroundColor3 = state.espPlayers and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
-	refreshEsp()
+	refreshEspFast()
+	saveState()
 end)
 
 addSlider(espPage, "ESP Dist", 2000, 50000, state.espMaxDistance, 4, function(val)
 	state.espMaxDistance = val
-	refreshEsp()
+	refreshEspFast()
 end)
 
 local tpPage = pages["Teleport"]
@@ -1325,16 +1539,21 @@ local function refreshSeaAndIslandUI(autoDetect)
 					b2.BackgroundColor3 = sel2 and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(36, 40, 52)
 					b2.Text = (sel2 and "▶ " or "  ") .. tostring(i2) .. ". " .. islands[i2].name
 				end
+				saveState()
 			end))
 		end
 	end
 end
 
-addBtn(tpPage, "FruitTP: OFF", Color3.fromRGB(130, 48, 48), 1, function(b)
+addBtn(tpPage, state.fruitTp and "FruitTP: ON" or "FruitTP: OFF", state.fruitTp and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 1, function(b)
 	state.fruitTp = not state.fruitTp
 	if state.fruitTp then
 		state.autoFarmNpc = false
 		state.flyToIsland = false
+		if npcBtn then
+			npcBtn.Text = "NPC Farm: OFF"
+			npcBtn.BackgroundColor3 = Color3.fromRGB(130, 48, 48)
+		end
 		if flyIslandBtn then
 			flyIslandBtn.Text = "Fly To Island: OFF"
 			flyIslandBtn.BackgroundColor3 = Color3.fromRGB(130, 48, 48)
@@ -1347,6 +1566,7 @@ addBtn(tpPage, "FruitTP: OFF", Color3.fromRGB(130, 48, 48), 1, function(b)
 	end
 	b.Text = state.fruitTp and "FruitTP: ON" or "FruitTP: OFF"
 	b.BackgroundColor3 = state.fruitTp and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	saveState()
 end)
 
 for sNum = 1, 3 do
@@ -1354,21 +1574,31 @@ for sNum = 1, 3 do
 		state.detectedSea = sNum
 		state.islandIdx = 1
 		refreshSeaAndIslandUI(false)
+		saveState()
 	end)
 end
 
-flyIslandBtn = addBtn(tpPage, "Fly To Island: OFF", Color3.fromRGB(130, 48, 48), 5, function(b)
+flyIslandBtn = addBtn(tpPage, state.flyToIsland and "Fly To Island: ON" or "Fly To Island: OFF", state.flyToIsland and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 5, function(b)
 	state.flyToIsland = not state.flyToIsland
 	if state.flyToIsland then
 		state.autoFarmNpc = false
 		state.chestFarm = false
 		state.fruitTp = false
 		currentChestTarget = nil
+		if npcBtn then
+			npcBtn.Text = "NPC Farm: OFF"
+			npcBtn.BackgroundColor3 = Color3.fromRGB(130, 48, 48)
+		end
+		if chestBtn then
+			chestBtn.Text = "Chest Farm: OFF"
+			chestBtn.BackgroundColor3 = Color3.fromRGB(130, 48, 48)
+		end
 	else
 		flyGoalPos = nil
 	end
 	b.Text = state.flyToIsland and "Fly To Island: ON" or "Fly To Island: OFF"
 	b.BackgroundColor3 = state.flyToIsland and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	saveState()
 end)
 
 islandListFrame = Instance.new("ScrollingFrame")
@@ -1405,11 +1635,12 @@ addSlider(setPage, "Farm Height", 6, 22, state.farmHeight, 2, function(val)
 	state.farmHeight = val
 end)
 
-addBtn(setPage, "FPS Boost: OFF", Color3.fromRGB(80, 80, 95), 3, function(b)
+addBtn(setPage, state.fpsBoost and "FPS Boost: ON" or "FPS Boost: OFF", state.fpsBoost and Color3.fromRGB(45, 110, 145) or Color3.fromRGB(80, 80, 95), 3, function(b)
 	state.fpsBoost = not state.fpsBoost
 	b.Text = state.fpsBoost and "FPS Boost: ON" or "FPS Boost: OFF"
 	b.BackgroundColor3 = state.fpsBoost and Color3.fromRGB(45, 110, 145) or Color3.fromRGB(80, 80, 95)
 	applyFpsBoost(state.fpsBoost)
+	saveState()
 end)
 
 addBtn(setPage, "Collapse Menu", Color3.fromRGB(75, 60, 110), 4, function()
@@ -1417,6 +1648,7 @@ addBtn(setPage, "Collapse Menu", Color3.fromRGB(75, 60, 110), 4, function()
 	bodyFrame.Visible = false
 	mainFrame.Size = UDim2.fromOffset(215, 32)
 	minBtn.Text = "+"
+	saveState()
 end)
 
 addBtn(setPage, "Close & Clean", Color3.fromRGB(150, 48, 48), 5, function()
@@ -1428,6 +1660,7 @@ table.insert(connections, minBtn.MouseButton1Click:Connect(function()
 	bodyFrame.Visible = not state.minimized
 	mainFrame.Size = state.minimized and UDim2.fromOffset(215, 32) or UDim2.fromOffset(menuWidth, menuHeight)
 	minBtn.Text = state.minimized and "+" or "-"
+	saveState()
 end))
 
 table.insert(connections, closeBtn.MouseButton1Click:Connect(function()
@@ -1448,29 +1681,40 @@ table.insert(connections, player.CharacterAdded:Connect(function()
 end))
 
 refreshSeaAndIslandUI(true)
+applyFpsBoost(state.fpsBoost)
 scanWorldChunked()
 
-table.insert(connections, Workspace.ChildRemoved:Connect(function(obj)
-	if running then
-		if currentChestTarget == obj then
-			markChestDone(obj)
-		end
-		if espCache[obj] then
-			clearEsp(obj)
-		end
+table.insert(connections, Workspace.DescendantAdded:Connect(function(obj)
+	if not running then return end
+	if isTopMetal(obj) or isLootItem(obj) or isChestSpawned(obj) then
+		task.defer(function()
+			if running and obj and obj.Parent then
+				registerCandidate(obj)
+			end
+		end)
+	end
+end))
+
+table.insert(connections, Workspace.DescendantRemoving:Connect(function(obj)
+	if not running then return end
+	if currentChestTarget == obj then
+		markChestDone(obj)
+	end
+	if espCache[obj] then
+		clearEsp(obj)
 	end
 end))
 
 table.insert(connections, Players.PlayerAdded:Connect(function(plr)
 	table.insert(connections, plr.CharacterAdded:Connect(function()
-		if running and state.espPlayers then task.defer(refreshEsp) end
+		if running and state.espPlayers then task.defer(refreshEspFast) end
 	end))
 end))
 
 for _, plr in ipairs(Players:GetPlayers()) do
 	if plr ~= player then
 		table.insert(connections, plr.CharacterAdded:Connect(function()
-			if running and state.espPlayers then task.defer(refreshEsp) end
+			if running and state.espPlayers then task.defer(refreshEspFast) end
 		end))
 	end
 end
@@ -1505,6 +1749,7 @@ table.insert(connections, RunService.Stepped:Connect(function()
 end))
 
 local lastTargetPick = 0
+local lastEspTick = 0
 table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 	if not running then return end
 	local char = player.Character
@@ -1512,8 +1757,15 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (root and hum and hum.Health > 0) then return end
 
-	local hasNpcTarget = false
 	local now = os.clock()
+
+	-- Мгновенное обновление дистанции и активных ESP-меток без тяжёлого скана всего Workspace
+	if (state.espLoot or state.espTopMetal or state.espPlayers) and now - lastEspTick >= 0.08 then
+		lastEspTick = now
+		refreshEspFast()
+	end
+
+	local hasNpcTarget = false
 	if now - lastTargetPick >= 0.14 then
 		lastTargetPick = now
 
