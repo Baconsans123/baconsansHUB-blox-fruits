@@ -1,5 +1,5 @@
--- Blox Fruits All-in-One Modular Controller (PC + Mobile)
--- Все основные модули по умолчанию выставлены в true
+-- Blox Fruits All-in-One + External Hub Wrapper (PC + Mobile)
+-- Все основные модули включены по умолчанию (true)
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -11,8 +11,9 @@ local StarterGui = game:GetService("StarterGui")
 local LocalPlayer = Players.LocalPlayer
 local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 
--- 1. ЕДИНЫЙ КОНФИГ (с автоподстройкой под телефон или ПК)
+-- 1. КОНФИГ (все функции по умолчанию включены)
 local Config = {
+	LoadExternalHub = true,
 	AutoFarmLevel = true,
 	AutoBoss = true,
 	AutoQuest = true,
@@ -31,10 +32,41 @@ local Config = {
 	WalkSpeedBoost = 28,
 	JumpPowerBoost = 65,
 	FarmDistance = 18,
-	TweenSpeed = isMobile and 200 or 240, -- на телефоне чуть плавнее, чтобы меньше лагало
+	TweenSpeed = isMobile and 200 or 240,
 }
 
--- 2. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
+local function notify(title, text)
+	pcall(function()
+		StarterGui:SetCore("SendNotification", {
+			Title = title,
+			Text = text,
+			Duration = 4,
+		})
+	end)
+end
+
+-- 2. ЗАГРУЗКА ВНЕШНЕГО СКРИПТА ПО УКАЗАННОЙ ССЫЛКЕ
+local ExternalURL = "https://scriptblox.com/raw/Universal-Script-No-Lag-Hub-or-KEYLESS-202-237639"
+
+if Config.LoadExternalHub then
+	task.spawn(function()
+		local ok, err = pcall(function()
+			local source = game:HttpGet(ExternalURL)
+			local fn = loadstring(source)
+			if type(fn) == "function" then
+				fn()
+			end
+		end)
+		if ok then
+			notify("External Hub", "Внешний скрипт успешно запущен.")
+		else
+			notify("External Hub", "Не удалось загрузить внешний скрипт.")
+			warn("External Hub error:", err)
+		end
+	end)
+end
+
+-- 3. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ПЕРСОНАЖА И ДВИЖЕНИЯ
 local function getCharacter()
 	return LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
 end
@@ -67,17 +99,7 @@ local function tweenTo(targetCFrame)
 	activeTween:Play()
 end
 
-local function notify(title, text)
-	pcall(function()
-		StarterGui:SetCore("SendNotification", {
-			Title = title,
-			Text = text,
-			Duration = 4,
-		})
-	end)
-end
-
--- 3. АНТИ-AFK И ФИЗИКА ПЕРСОНАЖА
+-- 4. АНТИ-AFK И ФИЗИКА
 LocalPlayer.Idled:Connect(function()
 	if Config.AntiAFK then
 		VirtualUser:CaptureController()
@@ -112,7 +134,7 @@ task.spawn(function()
 	end
 end)
 
--- 4. МОДУЛЬ ПОИСКА И АВТО-СБОРА ФРУКТОВ + УВЕДОМЛЕНИЙ
+-- 5. ПОИСК И СБОР ФРУКТОВ + УВЕДОМЛЕНИЯ
 local knownFruits = {}
 
 task.spawn(function()
@@ -138,7 +160,7 @@ task.spawn(function()
 	end
 end)
 
--- 5. МОДУЛЬ ESP (ФРУКТЫ И БОССЫ)
+-- 6. ESP (ФРУКТЫ И БОССЫ)
 local espFolder = Instance.new("Folder")
 espFolder.Name = "BF_Unified_ESP"
 espFolder.Parent = game:GetService("CoreGui")
@@ -176,7 +198,7 @@ task.spawn(function()
 	end
 end)
 
--- 6. ЗАГЛУШКИ ДЛЯ ИГРОВЫХ REMOTE-СОБЫТИЙ
+-- 7. МОДУЛИ ИГРОВЫХ ДЕЙСТВИЙ
 local Modules = {
 	AutoFarmLevel = function() end,
 	AutoBoss = function() end,
@@ -199,7 +221,7 @@ for moduleName, handler in pairs(Modules) do
 	end)
 end
 
--- 7. АДАПТИВНЫЙ ИНТЕРФЕЙС (КРУПНАЯ КНОПКА ДЛЯ ТЕЛЕФОНА + ПЕРЕТАСКИВАНИЕ)
+-- 8. АДАПТИВНАЯ КНОПКА ПЕРЕКЛЮЧЕНИЯ (ПК + ТЕЛЕФОН)
 local function makeDraggable(guiObject)
 	local dragging = false
 	local dragInput = nil
@@ -246,11 +268,8 @@ local function createToggleUI()
 	screenGui.IgnoreGuiInset = true
 	screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
-	local width = isMobile and 170 or 210
-	local height = isMobile and 54 or 44
-
 	local frame = Instance.new("Frame")
-	frame.Size = UDim2.new(0, width, 0, height)
+	frame.Size = UDim2.new(0, isMobile and 170 or 210, 0, isMobile and 54 or 44)
 	frame.Position = UDim2.new(0, 18, 0.35, 0)
 	frame.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
 	frame.BorderSizePixel = 0
@@ -281,7 +300,7 @@ local function createToggleUI()
 	btn.MouseButton1Click:Connect(function()
 		masterEnabled = not masterEnabled
 		for k, v in pairs(Config) do
-			if type(v) == "boolean" and k ~= "AntiAFK" then
+			if type(v) == "boolean" and k ~= "AntiAFK" and k ~= "LoadExternalHub" then
 				Config[k] = masterEnabled
 			end
 		end
@@ -291,4 +310,4 @@ local function createToggleUI()
 end
 
 createToggleUI()
-notify("BF All-in-One", isMobile and "Режим телефона включён." or "Режим ПК включён.")
+notify("BF All-in-One", isMobile and "Запущено для телефона." or "Запущено для ПК.")
