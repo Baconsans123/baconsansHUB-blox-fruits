@@ -4,6 +4,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
 local VirtualInputManager = game:GetService("VirtualInputManager")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local HUB_NAME = "baconsansHUB"
 
@@ -20,29 +21,35 @@ gui.Name = HUB_NAME .. "_Gui"
 gui.ResetOnSpawn = false
 gui.Parent = playerGui
 
--- Острова отдельно для Sea 1 и Sea 2 (подставь свои точные координаты Vector3)
 local SEA_1_ISLANDS = {
 	{ name = "Starter Island", pos = Vector3.new(0, 25, 0) },
 	{ name = "Jungle", pos = Vector3.new(-1250, 35, 180) },
 	{ name = "Pirate Village", pos = Vector3.new(1150, 35, 420) },
 	{ name = "Desert", pos = Vector3.new(950, 35, -1450) },
+	{ name = "Frozen Village", pos = Vector3.new(1100, 45, -3400) },
 	{ name = "Marine Fortress", pos = Vector3.new(-2400, 55, -1650) },
 	{ name = "Sky Island", pos = Vector3.new(-4600, 720, -280) },
+	{ name = "Prison", pos = Vector3.new(4850, 40, 720) },
+	{ name = "Colosseum", pos = Vector3.new(-1450, 45, -2950) },
+	{ name = "Magma Village", pos = Vector3.new(-5200, 50, 4200) },
+	{ name = "Underwater City", pos = Vector3.new(6100, -180, 1500) },
+	{ name = "Fountain City", pos = Vector3.new(5200, 55, -4100) },
 }
 
 local SEA_2_ISLANDS = {
 	{ name = "Kingdom of Rose", pos = Vector3.new(-320, 75, 1200) },
+	{ name = "Cafe", pos = Vector3.new(-380, 75, 295) },
 	{ name = "Green Zone", pos = Vector3.new(-2450, 85, -3100) },
 	{ name = "Graveyard", pos = Vector3.new(-5400, 20, -480) },
 	{ name = "Snow Mountain", pos = Vector3.new(1350, 420, -6100) },
 	{ name = "Hot and Cold", pos = Vector3.new(-5800, 30, -5200) },
 	{ name = "Cursed Ship", pos = Vector3.new(920, 125, 3300) },
+	{ name = "Ice Castle", pos = Vector3.new(5400, 85, -6200) },
+	{ name = "Forgotten Island", pos = Vector3.new(-3150, 240, -10500) },
+	{ name = "Dark Arena", pos = Vector3.new(3780, 15, -3460) },
 }
 
--- Если у разных морей в твоём проекте разные PlaceId, можно вписать сюда
-local SEA_2_PLACE_IDS: { [number]: boolean } = {
-	-- [1234567890] = true,
-}
+local SEA_2_PLACE_IDS: { [number]: boolean } = {}
 
 local function detectSea(): number
 	if SEA_2_PLACE_IDS[game.PlaceId] then
@@ -62,10 +69,10 @@ local state = {
 	autoFarmNpc = false,
 	chestFarm = false,
 	fruitTp = false,
-	autoAttack = true,
-	auraRadius = true,
-	targetMode = "Nearest", -- "Nearest" или "Level"
-	selectedSlot = 1, -- 1 = Style, 2 = Fruit, 3 = Sword
+	killAura = true,
+	auraRadius = 45,
+	targetMode = "Nearest",
+	selectedSlot = 1,
 	flySpeed = 180,
 	espFruits = true,
 	espChests = true,
@@ -73,29 +80,24 @@ local state = {
 	fpsBoost = true,
 	minimized = false,
 	activeTab = "Farm",
-	seaMode = "Auto", -- "Auto", "Sea 1", "Sea 2"
+	seaMode = "Auto",
 	islandIdx = 1,
 }
 
+local lockedTool: Tool? = nil
+
 local function getActiveSeaNumber(): number
-	if state.seaMode == "Sea 1" then
-		return 1
-	elseif state.seaMode == "Sea 2" then
-		return 2
-	end
+	if state.seaMode == "Sea 1" then return 1 end
+	if state.seaMode == "Sea 2" then return 2 end
 	return detectSea()
 end
 
 local function getCurrentIslands()
-	if getActiveSeaNumber() == 2 then
-		return SEA_2_ISLANDS
-	end
-	return SEA_1_ISLANDS
+	return (getActiveSeaNumber() == 2) and SEA_2_ISLANDS or SEA_1_ISLANDS
 end
 
-local espCache = {}
-
 local function getAnchor(inst: Instance): BasePart?
+	if not inst or not inst.Parent then return nil end
 	if inst:IsA("BasePart") then
 		return inst
 	elseif inst:IsA("Tool") then
@@ -108,7 +110,7 @@ local function getAnchor(inst: Instance): BasePart?
 end
 
 local function isFruit(inst: Instance): boolean
-	if inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
+	if not inst or not inst.Parent or inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
 	if not (inst:IsA("Model") or inst:IsA("Tool") or inst:IsA("BasePart")) then return false end
 	if inst:FindFirstChildOfClass("Humanoid") then return false end
 	if inst:IsA("BasePart") and (inst.Size.X > 25 or inst.Size.Y > 25 or inst.Size.Z > 25) then return false end
@@ -120,12 +122,39 @@ local function isFruit(inst: Instance): boolean
 	return false
 end
 
-local function isChest(inst: Instance): boolean
+local function isChestSpawned(inst: Instance): boolean
+	if not inst or not inst.Parent then return false end
 	if not (inst:IsA("Model") or inst:IsA("BasePart")) then return false end
-	if inst:IsA("BasePart") and (inst.Size.X > 20 or inst.Size.Y > 20 or inst.Size.Z > 20) then return false end
+	if inst:IsA("BasePart") and (inst.Size.X > 18 or inst.Size.Y > 18 or inst.Size.Z > 18) then return false end
+
 	local n = string.lower(inst.Name)
-	return string.find(n, "chest") ~= nil
+	local looksLikeChest = string.find(n, "chest") ~= nil
+		or (inst.Parent and string.lower(inst.Parent.Name) == "chests")
+		or inst:FindFirstChildOfClass("ProximityPrompt", true) ~= nil
+		or inst:FindFirstChildOfClass("ClickDetector", true) ~= nil
+
+	if not looksLikeChest then return false end
+
+	if inst:GetAttribute("Opened") == true or inst:GetAttribute("Collected") == true or inst:GetAttribute("Spawned") == false then
+		return false
+	end
+
+	local anchor = getAnchor(inst)
+	if not anchor then return false end
+	if anchor.Transparency >= 0.98 then return false end
+
+	local prompt = inst:FindFirstChildOfClass("ProximityPrompt", true)
+	if prompt and not prompt.Enabled then
+		return false
+	end
+
+	return true
 end
+
+local espCache: { [Instance]: { hl: Highlight?, bb: BillboardGui?, lbl: TextLabel? } } = {}
+local fruitList: { Instance } = {}
+local chestList: { Instance } = {}
+local enemyList: { Model } = {}
 
 local function clearEsp(inst: Instance)
 	local entry = espCache[inst]
@@ -137,8 +166,15 @@ local function clearEsp(inst: Instance)
 end
 
 local function setEsp(inst: Instance, enabled: boolean, color: Color3, tag: string)
+	if not enabled then
+		clearEsp(inst)
+		return
+	end
 	local part = getAnchor(inst)
-	if not part then return end
+	if not part then
+		clearEsp(inst)
+		return
+	end
 
 	local entry = espCache[inst]
 	if not entry then
@@ -146,16 +182,16 @@ local function setEsp(inst: Instance, enabled: boolean, color: Color3, tag: stri
 		hl.Name = HUB_NAME .. "_ESP_HL"
 		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 		hl.OutlineColor = Color3.new(1, 1, 1)
-		hl.OutlineTransparency = 0.1
-		hl.FillTransparency = 0.55
+		hl.OutlineTransparency = 0.15
+		hl.FillTransparency = 0.6
 		hl.Parent = inst
 
 		local bb = Instance.new("BillboardGui")
 		bb.Name = HUB_NAME .. "_ESP_BB"
 		bb.AlwaysOnTop = true
-		bb.Size = UDim2.fromOffset(140, 26)
-		bb.StudsOffset = Vector3.new(0, 3, 0)
-		bb.MaxDistance = 15000
+		bb.Size = UDim2.fromOffset(130, 22)
+		bb.StudsOffset = Vector3.new(0, 2.5, 0)
+		bb.MaxDistance = 12000
 		bb.Parent = part
 
 		local lbl = Instance.new("TextLabel")
@@ -163,20 +199,45 @@ local function setEsp(inst: Instance, enabled: boolean, color: Color3, tag: stri
 		lbl.Size = UDim2.fromScale(1, 1)
 		lbl.BackgroundTransparency = 1
 		lbl.Font = Enum.Font.GothamBold
-		lbl.TextSize = 13
-		lbl.TextStrokeTransparency = 0.2
+		lbl.TextSize = 12
+		lbl.TextStrokeTransparency = 0.25
 		lbl.Parent = bb
 
 		entry = { hl = hl, bb = bb, lbl = lbl }
 		espCache[inst] = entry
 	end
 
-	entry.hl.Enabled = enabled and (not state.fpsBoost)
-	entry.hl.FillColor = color
-	entry.bb.Enabled = enabled
+	if entry.hl then
+		entry.hl.Enabled = not state.fpsBoost
+		entry.hl.FillColor = color
+	end
+	if entry.bb then
+		entry.bb.Enabled = true
+	end
 	if entry.lbl then
 		entry.lbl.Text = tag .. " " .. inst.Name
 		entry.lbl.TextColor3 = color
+	end
+end
+
+local function rebuildWorldCaches()
+	table.clear(fruitList)
+	table.clear(chestList)
+	table.clear(enemyList)
+
+	local char = player.Character
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if isFruit(obj) then
+			table.insert(fruitList, obj)
+		elseif isChestSpawned(obj) then
+			table.insert(chestList, obj)
+		elseif obj:IsA("Model") and obj ~= char and not Players:GetPlayerFromCharacter(obj) then
+			local hum = obj:FindFirstChildOfClass("Humanoid")
+			local mRoot = obj:FindFirstChild("HumanoidRootPart")
+			if hum and hum.Health > 0 and mRoot and mRoot:IsA("BasePart") then
+				table.insert(enemyList, obj)
+			end
+		end
 	end
 end
 
@@ -186,7 +247,7 @@ local function refreshEsp()
 			espCache[inst] = nil
 		elseif isFruit(inst) then
 			setEsp(inst, state.espFruits, Color3.fromRGB(255, 220, 70), "[F]")
-		elseif isChest(inst) then
+		elseif isChestSpawned(inst) then
 			setEsp(inst, state.espChests, Color3.fromRGB(85, 255, 140), "[C]")
 		elseif Players:GetPlayerFromCharacter(inst) then
 			setEsp(inst, state.espPlayers, Color3.fromRGB(255, 75, 75), "[P]")
@@ -195,21 +256,11 @@ local function refreshEsp()
 		end
 	end
 
-	for _, obj in ipairs(Workspace:GetChildren()) do
-		if isFruit(obj) then
-			setEsp(obj, state.espFruits, Color3.fromRGB(255, 220, 70), "[F]")
-		elseif isChest(obj) then
-			setEsp(obj, state.espChests, Color3.fromRGB(85, 255, 140), "[C]")
-		end
+	for _, obj in ipairs(fruitList) do
+		setEsp(obj, state.espFruits, Color3.fromRGB(255, 220, 70), "[F]")
 	end
-
-	local fruitsFolder = Workspace:FindFirstChild("Fruits")
-	if fruitsFolder then
-		for _, obj in ipairs(fruitsFolder:GetChildren()) do
-			if isFruit(obj) then
-				setEsp(obj, state.espFruits, Color3.fromRGB(255, 220, 70), "[F]")
-			end
-		end
+	for _, obj in ipairs(chestList) do
+		setEsp(obj, state.espChests, Color3.fromRGB(85, 255, 140), "[C]")
 	end
 
 	for _, plr in ipairs(Players:GetPlayers()) do
@@ -231,93 +282,122 @@ local function isSlotMatch(tool: Tool, slot: number): boolean
 	return false
 end
 
-local function getTargetTool(): Tool?
-	local backpack = player:FindFirstChild("Backpack")
+local function pickSingleTool(): Tool?
 	local char = player.Character
-	local list: { Tool } = {}
+	local backpack = player:FindFirstChild("Backpack")
 
-	if backpack then
-		for _, t in ipairs(backpack:GetChildren()) do
-			if t:IsA("Tool") then table.insert(list, t) end
+	if lockedTool and lockedTool.Parent and (lockedTool.Parent == char or lockedTool.Parent == backpack) then
+		if isSlotMatch(lockedTool, state.selectedSlot) then
+			return lockedTool
 		end
 	end
+
+	local ordered: { Tool } = {}
 	if char then
 		for _, t in ipairs(char:GetChildren()) do
-			if t:IsA("Tool") then table.insert(list, t) end
+			if t:IsA("Tool") then table.insert(ordered, t) end
+		end
+	end
+	if backpack then
+		for _, t in ipairs(backpack:GetChildren()) do
+			if t:IsA("Tool") then table.insert(ordered, t) end
 		end
 	end
 
-	for _, t in ipairs(list) do
+	for _, t in ipairs(ordered) do
 		if isSlotMatch(t, state.selectedSlot) then
+			lockedTool = t
 			return t
 		end
 	end
 
-	return list[state.selectedSlot]
+	local fallback = ordered[state.selectedSlot] or ordered[1]
+	lockedTool = fallback
+	return fallback
 end
 
-local function equipOnlySelectedTool()
+local function ensureSingleEquipped()
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (char and hum and hum.Health > 0) then return end
 
-	local wanted = getTargetTool()
-	if not wanted then return end
+	local tool = pickSingleTool()
+	if not tool then return end
 
-	local backpack = player:FindFirstChild("Backpack")
-	if backpack then
-		for _, t in ipairs(char:GetChildren()) do
-			if t:IsA("Tool") and t ~= wanted then
-				t.Parent = backpack
-			end
-		end
-	end
-
-	if wanted.Parent ~= char then
+	if tool.Parent ~= char then
 		pcall(function()
-			hum:EquipTool(wanted)
+			hum:EquipTool(tool)
 		end)
-		if wanted.Parent ~= char then
-			wanted.Parent = char
+		if tool.Parent ~= char then
+			tool.Parent = char
 		end
 	end
 end
 
-local lastAttack = 0
-local function runAuraAndAttack()
-	if not state.autoAttack then return end
-	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
-	if not root then return end
-
-	equipOnlySelectedTool()
-
-	local radius = state.auraRadius and 32 or 12
-
-	if state.auraRadius then
-		for _, obj in ipairs(Workspace:GetDescendants()) do
-			if obj:IsA("Model") and obj ~= char and not Players:GetPlayerFromCharacter(obj) then
-				local hum = obj:FindFirstChildOfClass("Humanoid")
-				local mRoot = obj:FindFirstChild("HumanoidRootPart") :: BasePart?
-				if hum and hum.Health > 0 and mRoot then
-					local dist = (mRoot.Position - root.Position).Magnitude
-					if dist <= radius then
-						mRoot.CanCollide = false
-						mRoot.CFrame = root.CFrame * CFrame.new(0, -5, -4)
-					end
+local attackRemotes: { RemoteEvent } = {}
+local lastRemoteScan = 0
+local function getAttackRemotes(): { RemoteEvent }
+	local now = os.clock()
+	if now - lastRemoteScan > 8 then
+		lastRemoteScan = now
+		table.clear(attackRemotes)
+		for _, rem in ipairs(ReplicatedStorage:GetDescendants()) do
+			if rem:IsA("RemoteEvent") then
+				local rn = string.lower(rem.Name)
+				if string.find(rn, "attack") or string.find(rn, "hit") or string.find(rn, "combat") or string.find(rn, "damage") or string.find(rn, "punch") then
+					table.insert(attackRemotes, rem)
 				end
 			end
 		end
 	end
+	return attackRemotes
+end
+
+local lastAuraSwing = 0
+local function stepKillAura()
+	if not state.killAura then return end
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (root and hum and hum.Health > 0) then return end
+
+	local targetsInRadius: { Model } = {}
+	for i = #enemyList, 1, -1 do
+		local mob = enemyList[i]
+		local mHum = mob and mob:FindFirstChildOfClass("Humanoid")
+		local mRoot = mob and mob:FindFirstChild("HumanoidRootPart") :: BasePart?
+		if not (mob.Parent and mHum and mHum.Health > 0 and mRoot) then
+			table.remove(enemyList, i)
+		else
+			local dist = (mRoot.Position - root.Position).Magnitude
+			if dist <= state.auraRadius then
+				table.insert(targetsInRadius, mob)
+				mRoot.CanCollide = false
+				mRoot.CFrame = root.CFrame * CFrame.new(0, 0, -4.5)
+			end
+		end
+	end
+
+	if #targetsInRadius == 0 then return end
+
+	ensureSingleEquipped()
 
 	local now = os.clock()
-	if now - lastAttack >= 0.14 then
-		lastAttack = now
-		local tool = char:FindFirstChildOfClass("Tool")
-		if tool then
+	if now - lastAuraSwing >= 0.14 then
+		lastAuraSwing = now
+		local equipped = char:FindFirstChildOfClass("Tool")
+		if equipped then
 			pcall(function()
-				tool:Activate()
+				equipped:Activate()
 			end)
+		end
+		for _, rem in ipairs(getAttackRemotes()) do
+			for _, mob in ipairs(targetsInRadius) do
+				local mRoot = mob:FindFirstChild("HumanoidRootPart")
+				pcall(function()
+					rem:FireServer(mob, mRoot and mRoot.Position)
+				end)
+			end
 		end
 		pcall(function()
 			VirtualInputManager:SendMouseButtonEvent(0, 0, 0, true, game, 1)
@@ -363,23 +443,24 @@ local function findNpcTarget(): BasePart?
 	local bestPart: BasePart? = nil
 	local bestScore = math.huge
 
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("Model") and obj ~= char and not Players:GetPlayerFromCharacter(obj) then
-			local hum = obj:FindFirstChildOfClass("Humanoid")
-			local mRoot = obj:FindFirstChild("HumanoidRootPart") :: BasePart?
-			if hum and hum.Health > 0 and mRoot then
-				local dist = (mRoot.Position - root.Position).Magnitude
-				local score = dist
-				if state.targetMode == "Level" then
-					local mLvl = getMobLevel(obj)
-					if mLvl then
-						score = math.abs(mLvl - pLvl) * 200 + dist * 0.05
-					end
+	for i = #enemyList, 1, -1 do
+		local obj = enemyList[i]
+		local hum = obj and obj:FindFirstChildOfClass("Humanoid")
+		local mRoot = obj and obj:FindFirstChild("HumanoidRootPart") :: BasePart?
+		if not (obj.Parent and hum and hum.Health > 0 and mRoot) then
+			table.remove(enemyList, i)
+		else
+			local dist = (mRoot.Position - root.Position).Magnitude
+			local score = dist
+			if state.targetMode == "Level" then
+				local mLvl = getMobLevel(obj)
+				if mLvl then
+					score = math.abs(mLvl - pLvl) * 200 + dist * 0.05
 				end
-				if score < bestScore then
-					bestScore = score
-					bestPart = mRoot
-				end
+			end
+			if score < bestScore then
+				bestScore = score
+				bestPart = mRoot
 			end
 		end
 	end
@@ -393,8 +474,13 @@ local function findChestTarget(): BasePart?
 
 	local best: BasePart? = nil
 	local bestDist = math.huge
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if isChest(obj) then
+
+	for i = #chestList, 1, -1 do
+		local obj = chestList[i]
+		if not isChestSpawned(obj) then
+			clearEsp(obj)
+			table.remove(chestList, i)
+		else
 			local p = getAnchor(obj)
 			if p then
 				local d = (p.Position - root.Position).Magnitude
@@ -415,8 +501,13 @@ local function findFruitTarget(): BasePart?
 
 	local best: BasePart? = nil
 	local bestDist = math.huge
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if isFruit(obj) then
+
+	for i = #fruitList, 1, -1 do
+		local obj = fruitList[i]
+		if not isFruit(obj) then
+			clearEsp(obj)
+			table.remove(fruitList, i)
+		else
 			local p = getAnchor(obj)
 			if p then
 				local d = (p.Position - root.Position).Magnitude
@@ -449,8 +540,8 @@ end
 -- ГОРИЗОНТАЛЬНОЕ МЕНЮ baconsansHUB
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = HUB_NAME .. "_Frame"
-mainFrame.Size = UDim2.fromOffset(440, 245)
-mainFrame.Position = UDim2.new(0.5, -220, 0.5, -122)
+mainFrame.Size = UDim2.fromOffset(455, 255)
+mainFrame.Position = UDim2.new(0.5, -227, 0.5, -127)
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 mainFrame.BorderSizePixel = 0
 mainFrame.Parent = gui
@@ -536,10 +627,10 @@ tabLayout.FillDirection = Enum.FillDirection.Horizontal
 tabLayout.Padding = UDim.new(0, 6)
 tabLayout.Parent = tabBar
 
-local pages: { [string]: Frame } = {}
+local pages: { [string]: ScrollingFrame } = {}
 local tabButtons: { [string]: TextButton } = {}
 
-local function createPage(name: string): Frame
+local function createPage(name: string): ScrollingFrame
 	local p = Instance.new("ScrollingFrame")
 	p.Name = name .. "Page"
 	p.Size = UDim2.new(1, -16, 1, -42)
@@ -552,13 +643,13 @@ local function createPage(name: string): Frame
 	p.Parent = bodyFrame
 
 	local grid = Instance.new("UIGridLayout")
-	grid.CellSize = UDim2.fromOffset(134, 30)
+	grid.CellSize = UDim2.fromOffset(139, 32)
 	grid.CellPadding = UDim2.fromOffset(6, 6)
 	grid.SortOrder = Enum.SortOrder.LayoutOrder
 	grid.Parent = p
 
-	pages[name] = p :: any
-	return p :: any
+	pages[name] = p
+	return p
 end
 
 local function switchTab(tabName: string)
@@ -573,7 +664,7 @@ end
 
 for _, tabName in ipairs({ "Farm", "ESP", "Teleport", "Settings" }) do
 	local tBtn = Instance.new("TextButton")
-	tBtn.Size = UDim2.fromOffset(101, 28)
+	tBtn.Size = UDim2.fromOffset(105, 28)
 	tBtn.BackgroundColor3 = (tabName == state.activeTab) and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(38, 42, 54)
 	tBtn.TextColor3 = Color3.new(1, 1, 1)
 	tBtn.Font = Enum.Font.GothamBold
@@ -607,6 +698,70 @@ local function addBtn(parent: Instance, text: string, bg: Color3, order: number,
 	return b
 end
 
+local function addSlider(parent: Instance, labelText: string, minVal: number, maxVal: number, currentVal: number, order: number, onChange: (number) -> ())
+	local wrap = Instance.new("Frame")
+	wrap.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
+	wrap.BorderSizePixel = 0
+	wrap.LayoutOrder = order
+	wrap.Parent = parent
+	Instance.new("UICorner", wrap).CornerRadius = UDim.new(0, 6)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -8, 0, 14)
+	lbl.Position = UDim2.fromOffset(4, 2)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = labelText .. ": " .. tostring(currentVal)
+	lbl.TextColor3 = Color3.new(1, 1, 1)
+	lbl.Font = Enum.Font.GothamBold
+	lbl.TextSize = 10
+	lbl.Parent = wrap
+
+	local track = Instance.new("TextButton")
+	track.Size = UDim2.new(1, -12, 0, 8)
+	track.Position = UDim2.fromOffset(6, 19)
+	track.BackgroundColor3 = Color3.fromRGB(65, 72, 95)
+	track.Text = ""
+	track.BorderSizePixel = 0
+	track.Parent = wrap
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+	local ratio = math.clamp((currentVal - minVal) / math.max(maxVal - minVal, 1), 0, 1)
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.fromScale(ratio, 1)
+	fill.BackgroundColor3 = Color3.fromRGB(65, 145, 225)
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+	local isDraggingSlider = false
+	local function applyX(xPos: number)
+		local rel = math.clamp((xPos - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+		local val = math.floor(minVal + rel * (maxVal - minVal) + 0.5)
+		fill.Size = UDim2.fromScale(rel, 1)
+		lbl.Text = labelText .. ": " .. tostring(val)
+		onChange(val)
+	end
+
+	track.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			isDraggingSlider = true
+			applyX(input.Position.X)
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if isDraggingSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			applyX(input.Position.X)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			isDraggingSlider = false
+		end
+	end)
+end
+
 -- === FARM ===
 local farmPage = pages["Farm"]
 
@@ -619,7 +774,10 @@ end)
 
 addBtn(farmPage, "Chest Farm: OFF", Color3.fromRGB(130, 48, 48), 2, function(b)
 	state.chestFarm = not state.chestFarm
-	if state.chestFarm then state.autoFarmNpc = false end
+	if state.chestFarm then
+		state.autoFarmNpc = false
+		rebuildWorldCaches()
+	end
 	b.Text = state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF"
 	b.BackgroundColor3 = state.chestFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
 end)
@@ -632,20 +790,19 @@ end)
 local SLOT_NAMES = { "1: Style", "2: Fruit", "3: Sword" }
 addBtn(farmPage, "Item: " .. SLOT_NAMES[state.selectedSlot], Color3.fromRGB(55, 62, 82), 4, function(b)
 	state.selectedSlot = (state.selectedSlot % 3) + 1
+	lockedTool = nil
 	b.Text = "Item: " .. SLOT_NAMES[state.selectedSlot]
-	equipOnlySelectedTool()
+	ensureSingleEquipped()
 end)
 
-addBtn(farmPage, "AutoAttack: ON", Color3.fromRGB(45, 135, 80), 5, function(b)
-	state.autoAttack = not state.autoAttack
-	b.Text = state.autoAttack and "AutoAttack: ON" or "AutoAttack: OFF"
-	b.BackgroundColor3 = state.autoAttack and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+addBtn(farmPage, "KillAura: ON", Color3.fromRGB(45, 135, 80), 5, function(b)
+	state.killAura = not state.killAura
+	b.Text = state.killAura and "KillAura: ON" or "KillAura: OFF"
+	b.BackgroundColor3 = state.killAura and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
 end)
 
-addBtn(farmPage, "Aura Radius: ON", Color3.fromRGB(45, 110, 145), 6, function(b)
-	state.auraRadius = not state.auraRadius
-	b.Text = state.auraRadius and "Aura Radius: ON" or "Aura Radius: OFF"
-	b.BackgroundColor3 = state.auraRadius and Color3.fromRGB(45, 110, 145) or Color3.fromRGB(90, 55, 55)
+addSlider(farmPage, "Aura Radius", 10, 120, state.auraRadius, 6, function(val)
+	state.auraRadius = val
 end)
 
 -- === ESP ===
@@ -672,7 +829,7 @@ addBtn(espPage, "ESP Players: OFF", Color3.fromRGB(130, 48, 48), 3, function(b)
 	refreshEsp()
 end)
 
--- === TELEPORT (SEA 1 / SEA 2) ===
+-- === TELEPORT ===
 local tpPage = pages["Teleport"]
 
 local SEA_MODES = { "Auto", "Sea 1", "Sea 2" }
@@ -721,64 +878,8 @@ end)
 -- === SETTINGS ===
 local setPage = pages["Settings"]
 
-local sliderWrap = Instance.new("Frame")
-sliderWrap.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
-sliderWrap.BorderSizePixel = 0
-sliderWrap.LayoutOrder = 1
-sliderWrap.Parent = setPage
-Instance.new("UICorner", sliderWrap).CornerRadius = UDim.new(0, 6)
-
-local sliderLbl = Instance.new("TextLabel")
-sliderLbl.Size = UDim2.new(1, -8, 0, 14)
-sliderLbl.Position = UDim2.fromOffset(4, 2)
-sliderLbl.BackgroundTransparency = 1
-sliderLbl.Text = "Fly Speed: " .. tostring(state.flySpeed)
-sliderLbl.TextColor3 = Color3.new(1, 1, 1)
-sliderLbl.Font = Enum.Font.GothamBold
-sliderLbl.TextSize = 10
-sliderLbl.Parent = sliderWrap
-
-local track = Instance.new("TextButton")
-track.Size = UDim2.new(1, -12, 0, 8)
-track.Position = UDim2.fromOffset(6, 18)
-track.BackgroundColor3 = Color3.fromRGB(65, 72, 95)
-track.Text = ""
-track.BorderSizePixel = 0
-track.Parent = sliderWrap
-Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
-
-local fill = Instance.new("Frame")
-fill.Size = UDim2.fromScale((state.flySpeed - 50) / 400, 1)
-fill.BackgroundColor3 = Color3.fromRGB(65, 145, 225)
-fill.BorderSizePixel = 0
-fill.Parent = track
-Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
-
-local sliding = false
-local function updateSlider(xPos: number)
-	local rel = math.clamp((xPos - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
-	state.flySpeed = math.floor(50 + rel * 400)
-	fill.Size = UDim2.fromScale(rel, 1)
-	sliderLbl.Text = "Fly Speed: " .. tostring(state.flySpeed)
-end
-
-track.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		sliding = true
-		updateSlider(input.Position.X)
-	end
-end)
-
-UserInputService.InputChanged:Connect(function(input)
-	if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		updateSlider(input.Position.X)
-	end
-end)
-
-UserInputService.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		sliding = false
-	end
+addSlider(setPage, "Fly Speed", 50, 450, state.flySpeed, 1, function(val)
+	state.flySpeed = val
 end)
 
 addBtn(setPage, "FPS Boost: ON", Color3.fromRGB(45, 110, 145), 2, function(b)
@@ -798,17 +899,38 @@ end)
 minBtn.MouseButton1Click:Connect(function()
 	state.minimized = not state.minimized
 	bodyFrame.Visible = not state.minimized
-	mainFrame.Size = state.minimized and UDim2.fromOffset(195, 30) or UDim2.fromOffset(440, 245)
+	mainFrame.Size = state.minimized and UDim2.fromOffset(195, 30) or UDim2.fromOffset(455, 255)
 	minBtn.Text = state.minimized and "+" or "-"
 end)
 
+-- Инициализация и фоновое обновление кэша без фризов
 applyFpsBoost(state.fpsBoost)
+rebuildWorldCaches()
 refreshEsp()
 refreshSeaLabels()
 
 Workspace.DescendantAdded:Connect(function(obj)
-	if isFruit(obj) or isChest(obj) then
-		task.defer(refreshEsp)
+	task.defer(function()
+		if not obj or not obj.Parent then return end
+		if isFruit(obj) then
+			table.insert(fruitList, obj)
+			if state.espFruits then setEsp(obj, true, Color3.fromRGB(255, 220, 70), "[F]") end
+		elseif isChestSpawned(obj) then
+			table.insert(chestList, obj)
+			if state.espChests then setEsp(obj, true, Color3.fromRGB(85, 255, 140), "[C]") end
+		elseif obj:IsA("Model") and obj ~= player.Character and not Players:GetPlayerFromCharacter(obj) then
+			local hum = obj:FindFirstChildOfClass("Humanoid")
+			local mRoot = obj:FindFirstChild("HumanoidRootPart")
+			if hum and hum.Health > 0 and mRoot and mRoot:IsA("BasePart") then
+				table.insert(enemyList, obj)
+			end
+		end
+	end)
+end)
+
+Workspace.DescendantRemoving:Connect(function(obj)
+	if espCache[obj] then
+		clearEsp(obj)
 	end
 end)
 
@@ -826,6 +948,14 @@ for _, plr in ipairs(Players:GetPlayers()) do
 	end
 end
 
+task.spawn(function()
+	while gui.Parent do
+		task.wait(1.5)
+		rebuildWorldCaches()
+		refreshEsp()
+	end
+end)
+
 RunService.Stepped:Connect(function()
 	if not (state.autoFarmNpc or state.chestFarm or state.fruitTp or flyGoalPos ~= nil) then
 		return
@@ -839,26 +969,28 @@ RunService.Stepped:Connect(function()
 	end
 end)
 
+local lastTargetPick = 0
 RunService.Heartbeat:Connect(function(dt)
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (root and hum and hum.Health > 0) then return end
 
-	if state.fruitTp then
-		local fPart = findFruitTarget()
-		if fPart then
-			flyToward(fPart.Position + Vector3.new(0, 2.5, 0), fPart.Position)
-		end
-	elseif state.chestFarm then
-		local cPart = findChestTarget()
-		if cPart then
-			flyToward(cPart.Position + Vector3.new(0, 2.5, 0), cPart.Position)
-		end
-	elseif state.autoFarmNpc then
-		local npcPart = findNpcTarget()
-		if npcPart then
-			flyToward(npcPart.Position + Vector3.new(0, 8, 0), npcPart.Position)
+	local now = os.clock()
+	if now - lastTargetPick >= 0.12 then
+		lastTargetPick = now
+		if state.fruitTp then
+			local fPart = findFruitTarget()
+			flyGoalPos = fPart and (fPart.Position + Vector3.new(0, 2.5, 0)) or nil
+			flyLookAt = fPart and fPart.Position or nil
+		elseif state.chestFarm then
+			local cPart = findChestTarget()
+			flyGoalPos = cPart and (cPart.Position + Vector3.new(0, 2.5, 0)) or nil
+			flyLookAt = cPart and cPart.Position or nil
+		elseif state.autoFarmNpc then
+			local npcPart = findNpcTarget()
+			flyGoalPos = npcPart and (npcPart.Position + Vector3.new(0, 8, 0)) or nil
+			flyLookAt = npcPart and npcPart.Position or nil
 		end
 	end
 
@@ -870,15 +1002,13 @@ RunService.Heartbeat:Connect(function(dt)
 			root.CFrame = CFrame.lookAt(root.Position + delta.Unit * step, flyLookAt or flyGoalPos)
 		else
 			root.CFrame = CFrame.lookAt(flyGoalPos, flyLookAt or flyGoalPos)
-			if state.autoFarmNpc then
-				runAuraAndAttack()
-			elseif not (state.fruitTp or state.chestFarm) then
+			if not (state.autoFarmNpc or state.fruitTp or state.chestFarm) then
 				flyGoalPos = nil
 			end
 		end
 	end
 
-	if state.autoFarmNpc and state.autoAttack then
-		runAuraAndAttack()
+	if state.killAura then
+		stepKillAura()
 	end
 end)
