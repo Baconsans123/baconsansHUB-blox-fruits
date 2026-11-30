@@ -8,8 +8,15 @@ local HttpService = game:GetService("HttpService")
 local HUB_NAME = "baconsansHUB"
 local CONFIG_FILE = HUB_NAME .. "_config.json"
 
-local player = Players.LocalPlayer or Players.PlayerAdded:Wait()
-local playerGui = player:WaitForChild("PlayerGui")
+local player = Players.LocalPlayer
+if not player then
+	player = Players.PlayerAdded:Wait()
+end
+
+local playerGui = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", 15)
+if not playerGui then
+	return
+end
 
 local oldGui = playerGui:FindFirstChild(HUB_NAME .. "_Gui")
 if oldGui then
@@ -67,12 +74,21 @@ local SEA_3_ISLANDS = {
 local SEA_PLACE_IDS = {}
 
 local function isMobileDevice()
-	if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
+	local okTouch, hasTouch = pcall(function()
+		return UserInputService.TouchEnabled
+	end)
+	local okKb, hasKb = pcall(function()
+		return UserInputService.KeyboardEnabled
+	end)
+	hasTouch = okTouch and hasTouch or false
+	hasKb = okKb and hasKb or false
+
+	if hasTouch and not hasKb then
 		return true
 	end
 	local cam = Workspace.CurrentCamera
 	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-	if UserInputService.TouchEnabled and math.min(vp.X, vp.Y) <= 650 then
+	if hasTouch and math.min(vp.X, vp.Y) <= 650 then
 		return true
 	end
 	return false
@@ -85,8 +101,10 @@ local function detectSea()
 		return SEA_PLACE_IDS[game.PlaceId]
 	end
 
-	local attrSea = Workspace:GetAttribute("Sea")
-	if type(attrSea) == "number" and (attrSea == 1 or attrSea == 2 or attrSea == 3) then
+	local okAttr, attrSea = pcall(function()
+		return Workspace:GetAttribute("Sea")
+	end)
+	if okAttr and type(attrSea) == "number" and (attrSea == 1 or attrSea == 2 or attrSea == 3) then
 		return attrSea
 	end
 
@@ -138,27 +156,48 @@ local PERSISTED_KEYS = {
 	"minimized", "activeTab", "islandIdx"
 }
 
+local function safeIsFile(path)
+	if type(isfile) == "function" then
+		local ok, res = pcall(isfile, path)
+		if ok then return res == true end
+	end
+	return false
+end
+
+local function safeReadFile(path)
+	if type(readfile) == "function" then
+		local ok, res = pcall(readfile, path)
+		if ok and type(res) == "string" then return res end
+	end
+	return nil
+end
+
+local function safeWriteFile(path, content)
+	if type(writefile) == "function" then
+		pcall(writefile, path, content)
+	end
+end
+
 local function loadSavedState()
 	local decoded = nil
 
-	if type(isfile) == "function" and type(readfile) == "function" then
-		local okFile, exists = pcall(isfile, CONFIG_FILE)
-		if okFile and exists then
-			local okRead, raw = pcall(readfile, CONFIG_FILE)
-			if okRead and type(raw) == "string" and raw ~= "" then
-				local okJson, tbl = pcall(function()
-					return HttpService:JSONDecode(raw)
-				end)
-				if okJson and type(tbl) == "table" then
-					decoded = tbl
-				end
+	if safeIsFile(CONFIG_FILE) then
+		local raw = safeReadFile(CONFIG_FILE)
+		if type(raw) == "string" and raw ~= "" then
+			local okJson, tbl = pcall(function()
+				return HttpService:JSONDecode(raw)
+			end)
+			if okJson and type(tbl) == "table" then
+				decoded = tbl
 			end
 		end
 	end
 
 	if not decoded then
-		local rawAttr = player:GetAttribute(HUB_NAME .. "_SavedState")
-		if type(rawAttr) == "string" and rawAttr ~= "" then
+		local okAttr, rawAttr = pcall(function()
+			return player:GetAttribute(HUB_NAME .. "_SavedState")
+		end)
+		if okAttr and type(rawAttr) == "string" and rawAttr ~= "" then
 			local okJson, tbl = pcall(function()
 				return HttpService:JSONDecode(rawAttr)
 			end)
@@ -168,8 +207,11 @@ local function loadSavedState()
 		end
 	end
 
-	if not decoded and type(shared) == "table" and type(shared[HUB_NAME .. "_SavedState"]) == "table" then
-		decoded = shared[HUB_NAME .. "_SavedState"]
+	local okShared, sharedTbl = pcall(function()
+		return type(shared) == "table" and shared[HUB_NAME .. "_SavedState"] or nil
+	end)
+	if not decoded and okShared and type(sharedTbl) == "table" then
+		decoded = sharedTbl
 	end
 
 	if type(decoded) == "table" then
@@ -194,15 +236,15 @@ local function saveState()
 	end)
 	if not okEnc or type(encoded) ~= "string" then return end
 
-	if type(writefile) == "function" then
-		pcall(writefile, CONFIG_FILE, encoded)
-	end
+	safeWriteFile(CONFIG_FILE, encoded)
 	pcall(function()
 		player:SetAttribute(HUB_NAME .. "_SavedState", encoded)
 	end)
-	if type(shared) == "table" then
-		shared[HUB_NAME .. "_SavedState"] = payload
-	end
+	pcall(function()
+		if type(shared) == "table" then
+			shared[HUB_NAME .. "_SavedState"] = payload
+		end
+	end)
 end
 
 loadSavedState()
@@ -259,10 +301,13 @@ local function isInAnyPlayerInventoryOrChar(inst)
 			return true
 		end
 	end
-	if inst:GetAttribute("Owner") or inst:GetAttribute("Player") or inst:GetAttribute("UserId") then
-		return true
-	end
-	return false
+	local hasOwner = false
+	pcall(function()
+		if inst:GetAttribute("Owner") or inst:GetAttribute("Player") or inst:GetAttribute("UserId") then
+			hasOwner = true
+		end
+	end)
+	return hasOwner
 end
 
 local function isChest(inst)
@@ -420,8 +465,10 @@ local function resolveFruitName(inst)
 	end
 
 	for _, attrKey in ipairs({ "FruitName", "ItemName", "DisplayName", "Name", "Type" }) do
-		local val = inst:GetAttribute(attrKey)
-		if type(val) == "string" and not isGenericName(val) then
+		local okVal, val = pcall(function()
+			return inst:GetAttribute(attrKey)
+		end)
+		if okVal and type(val) == "string" and not isGenericName(val) then
 			return val
 		end
 	end
@@ -568,7 +615,7 @@ local function attackNPC(npc)
 	if not mobile then
 		pcall(function()
 			local vim = game:GetService("VirtualInputManager")
-			if vim then
+			if vim and type(vim.SendMouseButtonEvent) == "function" then
 				vim:SendMouseButtonEvent(0, 0, 0, true, game, 0)
 				task.delay(0.025, function()
 					pcall(function()
@@ -820,8 +867,11 @@ local flyLookAt = nil
 local function applyFpsBoost(enable)
 	pcall(function()
 		Lighting.GlobalShadows = not enable
-		if settings and settings().Rendering then
-			settings().Rendering.QualityLevel = enable and Enum.QualityLevel.Level01 or Enum.QualityLevel.Automatic
+		if type(settings) == "function" then
+			local s = settings()
+			if s and s.Rendering then
+				s.Rendering.QualityLevel = enable and Enum.QualityLevel.Level01 or Enum.QualityLevel.Automatic
+			end
 		end
 	end)
 	refreshEspFast()
@@ -1074,7 +1124,7 @@ local function addBtn(parent, text, bg, order, cb)
 	b.BackgroundColor3 = bg
 	b.TextColor3 = Color3.new(1, 1, 1)
 	b.Font = Enum.Font.GothamBold
-	b.TextSize = mobile and 11 or 11
+	b.TextSize = 11
 	b.Text = text
 	b.BorderSizePixel = 0
 	b.LayoutOrder = order
@@ -1248,7 +1298,7 @@ filterBox.TextColor3 = Color3.new(1, 1, 1)
 filterBox.PlaceholderText = "NPC Name (all)"
 filterBox.PlaceholderColor3 = Color3.fromRGB(145, 152, 172)
 filterBox.Font = Enum.Font.GothamBold
-filterBox.TextSize = mobile and 11 or 11
+filterBox.TextSize = 11
 filterBox.Text = state.npcFilter or ""
 filterBox.ClearTextOnFocus = false
 filterBox.BorderSizePixel = 0
@@ -1328,7 +1378,7 @@ local function refreshSeaAndIslandUI(autoDetect)
 			itemBtn.BackgroundColor3 = selected and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(36, 40, 52)
 			itemBtn.TextColor3 = Color3.new(1, 1, 1)
 			itemBtn.Font = Enum.Font.GothamBold
-			itemBtn.TextSize = mobile and 11 or 11
+			itemBtn.TextSize = 11
 			itemBtn.TextXAlignment = Enum.TextXAlignment.Left
 			itemBtn.Text = (selected and "▶ " or "  ") .. tostring(idx) .. ". " .. isl.name
 			itemBtn.BorderSizePixel = 0
