@@ -33,42 +33,42 @@ gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
 local SEA_1_ISLANDS = {
-	{ name = "Starter Island", pos = Vector3.new(0, 25, 0) },
-	{ name = "Jungle", pos = Vector3.new(-1250, 35, 180) },
-	{ name = "Pirate Village", pos = Vector3.new(1150, 35, 420) },
-	{ name = "Desert", pos = Vector3.new(950, 35, -1450) },
-	{ name = "Frozen Village", pos = Vector3.new(1100, 45, -3400) },
-	{ name = "Marine Fortress", pos = Vector3.new(-2400, 55, -1650) },
-	{ name = "Sky Island", pos = Vector3.new(-4600, 720, -280) },
-	{ name = "Prison", pos = Vector3.new(4850, 40, 720) },
-	{ name = "Colosseum", pos = Vector3.new(-1450, 45, -2950) },
-	{ name = "Magma Village", pos = Vector3.new(-5200, 50, 4200) },
-	{ name = "Underwater City", pos = Vector3.new(6100, -180, 1500) },
-	{ name = "Fountain City", pos = Vector3.new(5200, 55, -4100) },
+	{ name = "Starter Island", pos = Vector3.new(0, 25, 0), questPos = Vector3.new(1050, 22, 1550) },
+	{ name = "Jungle", pos = Vector3.new(-1250, 35, 180), questPos = Vector3.new(-1600, 38, 150) },
+	{ name = "Pirate Village", pos = Vector3.new(1150, 35, 420), questPos = Vector3.new(1060, 17, 430) },
+	{ name = "Desert", pos = Vector3.new(950, 35, -1450), questPos = Vector3.new(895, 7, -1440) },
+	{ name = "Frozen Village", pos = Vector3.new(1100, 45, -3400), questPos = Vector3.new(1385, 88, -3200) },
+	{ name = "Marine Fortress", pos = Vector3.new(-2400, 55, -1650), questPos = Vector3.new(-2705, 25, -1725) },
+	{ name = "Sky Island", pos = Vector3.new(-4600, 720, -280), questPos = Vector3.new(-4840, 718, -2620) },
+	{ name = "Prison", pos = Vector3.new(4850, 40, 720), questPos = Vector3.new(5310, 416, 735) },
+	{ name = "Colosseum", pos = Vector3.new(-1450, 45, -2950), questPos = Vector3.new(-1420, 8, -2980) },
+	{ name = "Magma Village", pos = Vector3.new(-5200, 50, 4200), questPos = Vector3.new(-5430, 80, 4305) },
+	{ name = "Underwater City", pos = Vector3.new(6100, -180, 1500), questPos = Vector3.new(6115, 18, 1560) },
+	{ name = "Fountain City", pos = Vector3.new(5200, 55, -4100), questPos = Vector3.new(5130, 38, -4120) },
 }
 
 local SEA_2_ISLANDS = {
-	{ name = "Kingdom of Rose", pos = Vector3.new(-320, 75, 1200) },
-	{ name = "Cafe", pos = Vector3.new(-380, 75, 295) },
-	{ name = "Green Zone", pos = Vector3.new(-2450, 85, -3100) },
-	{ name = "Graveyard", pos = Vector3.new(-5400, 20, -480) },
-	{ name = "Snow Mountain", pos = Vector3.new(1350, 420, -6100) },
-	{ name = "Hot and Cold", pos = Vector3.new(-5800, 30, -5200) },
-	{ name = "Cursed Ship", pos = Vector3.new(920, 125, 3300) },
-	{ name = "Ice Castle", pos = Vector3.new(5400, 85, -6200) },
-	{ name = "Forgotten Island", pos = Vector3.new(-3150, 240, -10500) },
-	{ name = "Dark Arena", pos = Vector3.new(3780, 15, -3460) },
+	{ name = "Kingdom of Rose", pos = Vector3.new(-320, 75, 1200), questPos = Vector3.new(-340, 73, 305) },
+	{ name = "Cafe", pos = Vector3.new(-380, 75, 295), questPos = Vector3.new(-380, 75, 295) },
+	{ name = "Green Zone", pos = Vector3.new(-2450, 85, -3100), questPos = Vector3.new(-2430, 73, -3320) },
+	{ name = "Graveyard", pos = Vector3.new(-5400, 20, -480), questPos = Vector3.new(-5495, 48, -685) },
+	{ name = "Snow Mountain", pos = Vector3.new(1350, 420, -6100), questPos = Vector3.new(1380, 402, -6150) },
+	{ name = "Hot and Cold", pos = Vector3.new(-5800, 30, -5200), questPos = Vector3.new(-5425, 16, -5350) },
+	{ name = "Cursed Ship", pos = Vector3.new(920, 125, 3300), questPos = Vector3.new(930, 122, 3310) },
+	{ name = "Ice Castle", pos = Vector3.new(5400, 85, -6200), questPos = Vector3.new(5520, 85, -6120) },
+	{ name = "Forgotten Island", pos = Vector3.new(-3150, 240, -10500), questPos = Vector3.new(-3055, 240, -10205) },
+	{ name = "Dark Arena", pos = Vector3.new(3780, 15, -3460), questPos = Vector3.new(3780, 15, -3460) },
 }
 
 local SEA_3_ISLANDS = {
-	{ name = "Port Town", pos = Vector3.new(-290, 45, 5500) },
-	{ name = "Hydra Island", pos = Vector3.new(5220, 605, 345) },
-	{ name = "Great Tree", pos = Vector3.new(2250, 26, -6450) },
-	{ name = "Floating Turtle", pos = Vector3.new(-13250, 332, -7750) },
-	{ name = "Castle on the Sea", pos = Vector3.new(-5080, 315, -3160) },
-	{ name = "Haunted Castle", pos = Vector3.new(-9515, 142, 5535) },
-	{ name = "Sea of Treats", pos = Vector3.new(-2050, 65, -12300) },
-	{ name = "Tiki Outpost", pos = Vector3.new(-16220, 10, 420) },
+	{ name = "Port Town", pos = Vector3.new(-290, 45, 5500), questPos = Vector3.new(-265, 45, 5510) },
+	{ name = "Hydra Island", pos = Vector3.new(5220, 605, 345), questPos = Vector3.new(5310, 605, 330) },
+	{ name = "Great Tree", pos = Vector3.new(2250, 26, -6450), questPos = Vector3.new(2265, 26, -6455) },
+	{ name = "Floating Turtle", pos = Vector3.new(-13250, 332, -7750), questPos = Vector3.new(-13245, 332, -7745) },
+	{ name = "Castle on the Sea", pos = Vector3.new(-5080, 315, -3160), questPos = Vector3.new(-5085, 315, -3155) },
+	{ name = "Haunted Castle", pos = Vector3.new(-9515, 142, 5535), questPos = Vector3.new(-9510, 142, 5530) },
+	{ name = "Sea of Treats", pos = Vector3.new(-2050, 65, -12300), questPos = Vector3.new(-2045, 65, -12295) },
+	{ name = "Tiki Outpost", pos = Vector3.new(-16220, 10, 420), questPos = Vector3.new(-16215, 10, 425) },
 }
 
 local SEA_PLACE_IDS = {}
@@ -133,12 +133,15 @@ local WEAPON_MODES = { "Auto", "Melee", "Sword", "Fruit", "Gun" }
 local CHEST_COLLECT_RADIUS = 14
 local CHEST_APPROACH_OFFSET = Vector3.new(0, 3.2, 0)
 local ISLAND_CHEST_RADIUS = 950
+local QUEST_AREA_RADIUS = 1100
 
 local state = {
 	espFruits = true,
 	fruitTp = false,
 	chestFarm = false,
 	npcFarm = false,
+	autoQuest = false,
+	questIslandIdx = 1,
 	autoAttack = true,
 	attackCooldown = 0.06,
 	npcFilter = "",
@@ -154,7 +157,7 @@ local state = {
 }
 
 local PERSISTED_KEYS = {
-	"espFruits", "fruitTp", "chestFarm", "npcFarm",
+	"espFruits", "fruitTp", "chestFarm", "npcFarm", "autoQuest", "questIslandIdx",
 	"autoAttack", "attackCooldown", "npcFilter", "weaponMode",
 	"flyToIsland", "flySpeed", "espMaxDistance", "fpsBoost",
 	"minimized", "activeTab", "islandIdx"
@@ -260,6 +263,7 @@ local isScanningWorld = false
 local targetNpcModel = nil
 local targetNpcAssignedAt = 0
 local lastAttack = 0
+local lastQuestInteract = 0
 
 local chestList = {}
 local chestCooldowns = {}
@@ -279,6 +283,14 @@ local function getCurrentIslands()
 		return SEA_2_ISLANDS
 	end
 	return SEA_1_ISLANDS
+end
+
+local function getSelectedQuestIsland()
+	local islands = getCurrentIslands()
+	if #islands == 0 then return nil end
+	local idx = math.clamp(state.questIslandIdx or 1, 1, #islands)
+	state.questIslandIdx = idx
+	return islands[idx]
 end
 
 local function findClosestIslandIndex(pos, islands)
@@ -540,50 +552,67 @@ local function resolveFruitName(inst)
 	return inst.Name
 end
 
-local FRIENDLY_KEYWORDS = {
-	"shop", "quest", "vendor", "merchant", "dealer", "seller", "trader",
-	"citizen", "villager", "civilian", "townsperson", "resident",
-	"bank", "storage", "home", "spawn", "guide", "trainer", "sensei",
-	"captain", "barista", "bartender", "bloxy", "king", "queen", "npc"
+local TALKATIVE_OR_FRIENDLY_KEYWORDS = {
+	"shop", "quest", "vendor", "merchant", "dealer", "seller", "trader", "exchange",
+	"citizen", "villager", "civilian", "townsperson", "resident", "person", "man", "woman",
+	"bank", "storage", "home", "spawn", "guide", "trainer", "sensei", "master", "teacher",
+	"captain", "barista", "bartender", "bloxy", "king", "queen", "npc", "talk", "chat",
+	"dialogue", "dialog", "story", "lore", "info", "helper", "worker", "guard_npc"
 }
 
 local HOSTILE_KEYWORDS = {
 	"bandit", "pirate", "marine", "boss", "raider", "enemy", "mob",
 	"monster", "thug", "beast", "guard", "soldier", "brute", "fighter",
 	"assassin", "samurai", "ninja", "knight", "cultist", "criminal",
-	"outlaw", "mercenary", "fiend", "demon", "skeleton", "zombie", "ghost"
+	"outlaw", "mercenary", "fiend", "demon", "skeleton", "zombie", "ghost",
+	"fishman", "sky", "prisoner", "magma", "cyborg", "zombie"
 }
+
+local function hasTalkOrShopInteraction(model)
+	if not model then return false end
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("Dialog") or d:IsA("ProximityPrompt") or d:IsA("ClickDetector") then
+			return true
+		end
+		if d:IsA("BillboardGui") then
+			for _, lbl in ipairs(d:GetDescendants()) do
+				if lbl:IsA("TextLabel") or lbl:IsA("TextButton") then
+					local t = string.lower(tostring(lbl.Text or ""))
+					if string.find(t, "quest", 1, true) or string.find(t, "shop", 1, true) or string.find(t, "talk", 1, true) or string.find(t, "npc", 1, true) then
+						return true
+					end
+				end
+			end
+		end
+	end
+	return false
+end
 
 local function isHostileNpc(model)
 	if not model or not model:IsA("Model") then return false end
 
+	if hasTalkOrShopInteraction(model) then
+		return false
+	end
+
 	local okAttrHostile, attrHostile = pcall(function()
-		return model:GetAttribute("Hostile") or model:GetAttribute("IsEnemy") or model:GetAttribute("Enemy")
+		return model:GetAttribute("Hostile") or model:GetAttribute("IsEnemy") or model:GetAttribute("Enemy") or model:GetAttribute("Aggro")
 	end)
 	if okAttrHostile and attrHostile == true then
 		return true
 	end
 
 	local okAttrFriendly, attrFriendly = pcall(function()
-		return model:GetAttribute("Friendly") or model:GetAttribute("IsFriendly") or model:GetAttribute("QuestGiver") or model:GetAttribute("Shop")
+		return model:GetAttribute("Friendly") or model:GetAttribute("IsFriendly") or model:GetAttribute("QuestGiver") or model:GetAttribute("Shop") or model:GetAttribute("NPC")
 	end)
 	if okAttrFriendly and attrFriendly == true then
 		return false
 	end
 
 	local lowerName = string.lower(model.Name)
-	for _, kw in ipairs(FRIENDLY_KEYWORDS) do
+	for _, kw in ipairs(TALKATIVE_OR_FRIENDLY_KEYWORDS) do
 		if string.find(lowerName, kw, 1, true) then
-			local hasExplicitHostileWord = false
-			for _, hkw in ipairs(HOSTILE_KEYWORDS) do
-				if string.find(lowerName, hkw, 1, true) then
-					hasExplicitHostileWord = true
-					break
-				end
-			end
-			if not hasExplicitHostileWord then
-				return false
-			end
+			return false
 		end
 	end
 
@@ -596,16 +625,10 @@ local function isHostileNpc(model)
 	local parent = model.Parent
 	if parent then
 		local pName = string.lower(parent.Name)
-		if string.find(pName, "enem", 1, true) or string.find(pName, "hostile", 1, true) or string.find(pName, "mob", 1, true) or string.find(pName, "bandit", 1, true) then
+		if string.find(pName, "enem", 1, true) or string.find(pName, "hostile", 1, true) or string.find(pName, "mob", 1, true) or string.find(pName, "bandit", 1, true) or string.find(pName, "monster", 1, true) then
 			return true
 		end
-		if string.find(pName, "friendly", 1, true) or string.find(pName, "npc", 1, true) or string.find(pName, "quest", 1, true) or string.find(pName, "shop", 1, true) then
-			return false
-		end
-	end
-
-	for _, d in ipairs(model:GetDescendants()) do
-		if d:IsA("ClickDetector") or d:IsA("ProximityPrompt") or d:IsA("Dialog") then
+		if string.find(pName, "friendly", 1, true) or string.find(pName, "npc", 1, true) or string.find(pName, "quest", 1, true) or string.find(pName, "shop", 1, true) or string.find(pName, "villager", 1, true) then
 			return false
 		end
 	end
@@ -639,14 +662,116 @@ local function isValidAliveNpc(model)
 	return true, hum, hrp
 end
 
-local function getNPCs()
+local function hasActiveQuestGui()
+	local ok, active = pcall(function()
+		for _, g in ipairs(playerGui:GetChildren()) do
+			if g:IsA("ScreenGui") and g.Name ~= HUB_NAME .. "_Gui" and g.Enabled then
+				local n = string.lower(g.Name)
+				if string.find(n, "quest", 1, true) then
+					for _, obj in ipairs(g:GetDescendants()) do
+						if obj:IsA("Frame") and obj.Visible then
+							local fName = string.lower(obj.Name)
+							if string.find(fName, "quest", 1, true) or string.find(fName, "tracker", 1, true) or string.find(fName, "active", 1, true) then
+								return true
+							end
+						end
+					end
+				end
+			end
+		end
+		return false
+	end)
+	return ok and active or false
+end
+
+local function findQuestGiverTarget(questIsland)
+	if not questIsland then return nil end
+	local anchorPos = questIsland.questPos or questIsland.pos
+	local bestPos = nil
+	local bestPrompt = nil
+	local bestDist = math.huge
+
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") and obj.Enabled then
+			local parent = obj.Parent
+			local part = parent and (parent:IsA("BasePart") and parent or getAnchor(parent))
+			if part then
+				local fromQuest = (part.Position - anchorPos).Magnitude
+				if fromQuest <= QUEST_AREA_RADIUS then
+					local pName = string.lower(parent and parent.Name or "")
+					local mName = string.lower(parent and parent.Parent and parent.Parent.Name or "")
+					if string.find(pName, "quest", 1, true) or string.find(mName, "quest", 1, true) or string.find(pName, "npc", 1, true) or string.find(mName, "npc", 1, true) or fromQuest < 120 then
+						if fromQuest < bestDist then
+							bestDist = fromQuest
+							bestPos = part.Position + Vector3.new(0, 3, 0)
+							bestPrompt = obj
+						end
+					end
+				end
+			end
+		elseif obj:IsA("Model") and not Players:GetPlayerFromCharacter(obj) and not isHostileNpc(obj) then
+			local n = string.lower(obj.Name)
+			if string.find(n, "quest", 1, true) or string.find(n, "giver", 1, true) then
+				local hrp = getAnchor(obj)
+				if hrp then
+					local fromQuest = (hrp.Position - anchorPos).Magnitude
+					if fromQuest <= QUEST_AREA_RADIUS and fromQuest < bestDist then
+						bestDist = fromQuest
+						bestPos = hrp.Position + Vector3.new(0, 3, 0)
+						bestPrompt = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
+					end
+				end
+			end
+		end
+	end
+
+	return bestPos or (anchorPos + Vector3.new(0, 3, 0)), bestPrompt
+end
+
+local function triggerQuestInteract(root, prompt)
+	if not root then return end
+	if prompt and prompt:IsA("ProximityPrompt") and prompt.Enabled then
+		if type(fireproximityprompt) == "function" then
+			pcall(fireproximityprompt, prompt)
+		else
+			pcall(function()
+				prompt:InputHoldBegin()
+				task.delay(0.04, function()
+					pcall(function()
+						prompt:InputHoldEnd()
+					end)
+				end)
+			end)
+		end
+	end
+
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("ProximityPrompt") and obj.Enabled then
+			local part = obj.Parent and (obj.Parent:IsA("BasePart") and obj.Parent or getAnchor(obj.Parent))
+			if part and (part.Position - root.Position).Magnitude <= 14 then
+				if type(fireproximityprompt) == "function" then
+					pcall(fireproximityprompt, obj)
+				end
+			end
+		end
+	end
+end
+
+local function getNPCs(nearIsland)
 	local npcs = {}
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj:IsA("Humanoid") and obj.Health > 0 then
 			local model = obj.Parent
 			if model and model:IsA("Model") and not Players:GetPlayerFromCharacter(model) and isHostileNpc(model) and matchesNpcFilter(model) then
-				if model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart then
-					table.insert(npcs, model)
+				local npcRoot = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+				if npcRoot then
+					if nearIsland then
+						if (npcRoot.Position - nearIsland.pos).Magnitude <= QUEST_AREA_RADIUS then
+							table.insert(npcs, model)
+						end
+					else
+						table.insert(npcs, model)
+					end
 				end
 			end
 		end
@@ -654,7 +779,7 @@ local function getNPCs()
 	return npcs
 end
 
-local function getNearestNPC()
+local function getNearestNPC(nearIsland)
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not root then return nil, nil end
@@ -663,7 +788,7 @@ local function getNearestNPC()
 	local nearestHrp = nil
 	local shortest = math.huge
 
-	for _, npc in ipairs(getNPCs()) do
+	for _, npc in ipairs(getNPCs(nearIsland)) do
 		local npcRoot = npc:FindFirstChild("HumanoidRootPart") or npc.PrimaryPart
 		if npcRoot then
 			local distance = (root.Position - npcRoot.Position).Magnitude
@@ -1016,6 +1141,7 @@ local function destroyHub()
 	state.fruitTp = false
 	state.chestFarm = false
 	state.npcFarm = false
+	state.autoQuest = false
 	state.flyToIsland = false
 	flyGoalPos = nil
 	flyLookAt = nil
@@ -1339,12 +1465,26 @@ local fruitsPage = pages["Fruits"]
 local flyIslandBtn = nil
 local chestFarmBtn = nil
 local npcFarmBtn = nil
+local autoQuestBtn = nil
+local questIslandBtn = nil
 local fruitTpBtn = nil
+
+local function getQuestIslandLabel()
+	local isl = getSelectedQuestIsland()
+	return "Q-Island: " .. tostring(isl and isl.name or "Island 1")
+end
 
 local function syncModeButtons()
 	if npcFarmBtn then
 		npcFarmBtn.Text = state.npcFarm and "AUTO FARM: ON" or "AUTO FARM: OFF"
 		npcFarmBtn.BackgroundColor3 = state.npcFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	end
+	if autoQuestBtn then
+		autoQuestBtn.Text = state.autoQuest and "Auto Quest: ON" or "Auto Quest: OFF"
+		autoQuestBtn.BackgroundColor3 = state.autoQuest and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	end
+	if questIslandBtn then
+		questIslandBtn.Text = getQuestIslandLabel()
 	end
 	if chestFarmBtn then
 		chestFarmBtn.Text = state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF"
@@ -1379,7 +1519,32 @@ npcFarmBtn = addBtn(farmPage, state.npcFarm and "AUTO FARM: ON" or "AUTO FARM: O
 	saveState()
 end)
 
-chestFarmBtn = addBtn(farmPage, state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF", state.chestFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 2, function()
+autoQuestBtn = addBtn(farmPage, state.autoQuest and "Auto Quest: ON" or "Auto Quest: OFF", state.autoQuest and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 2, function()
+	state.autoQuest = not state.autoQuest
+	if state.autoQuest and not state.npcFarm then
+		state.npcFarm = true
+		state.chestFarm = false
+		state.fruitTp = false
+		state.flyToIsland = false
+		targetNpcModel = nil
+		activeChestInst = nil
+	end
+	syncModeButtons()
+	saveState()
+end)
+
+questIslandBtn = addBtn(farmPage, getQuestIslandLabel(), Color3.fromRGB(52, 74, 112), 3, function()
+	local islands = getCurrentIslands()
+	if #islands > 0 then
+		state.questIslandIdx = ((state.questIslandIdx or 1) % #islands) + 1
+		state.islandIdx = state.questIslandIdx
+		targetNpcModel = nil
+		syncModeButtons()
+		saveState()
+	end
+end)
+
+chestFarmBtn = addBtn(farmPage, state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF", state.chestFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 4, function()
 	state.chestFarm = not state.chestFarm
 	if state.chestFarm then
 		state.npcFarm = false
@@ -1402,14 +1567,14 @@ chestFarmBtn = addBtn(farmPage, state.chestFarm and "Chest Farm: ON" or "Chest F
 	saveState()
 end)
 
-addBtn(farmPage, state.autoAttack and "Auto Attack: ON" or "Auto Attack: OFF", state.autoAttack and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 3, function(b)
+addBtn(farmPage, state.autoAttack and "Auto Attack: ON" or "Auto Attack: OFF", state.autoAttack and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 5, function(b)
 	state.autoAttack = not state.autoAttack
 	b.Text = state.autoAttack and "Auto Attack: ON" or "Auto Attack: OFF"
 	b.BackgroundColor3 = state.autoAttack and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
 	saveState()
 end)
 
-addBtn(farmPage, "Weapon: " .. tostring(state.weaponMode), Color3.fromRGB(48, 65, 95), 4, function(b)
+addBtn(farmPage, "Weapon: " .. tostring(state.weaponMode), Color3.fromRGB(48, 65, 95), 6, function(b)
 	local idx = 1
 	for i, m in ipairs(WEAPON_MODES) do
 		if m == state.weaponMode then
@@ -1427,14 +1592,14 @@ local filterBox = Instance.new("TextBox")
 filterBox.Name = "NpcFilterBox"
 filterBox.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
 filterBox.TextColor3 = Color3.new(1, 1, 1)
-filterBox.PlaceholderText = "NPC Name (all)"
+filterBox.PlaceholderText = "Enemy Name (all)"
 filterBox.PlaceholderColor3 = Color3.fromRGB(145, 152, 172)
 filterBox.Font = Enum.Font.GothamBold
 filterBox.TextSize = 11
 filterBox.Text = state.npcFilter or ""
 filterBox.ClearTextOnFocus = false
 filterBox.BorderSizePixel = 0
-filterBox.LayoutOrder = 5
+filterBox.LayoutOrder = 7
 filterBox.Parent = farmPage
 Instance.new("UICorner", filterBox).CornerRadius = UDim.new(0, 6)
 
@@ -1486,8 +1651,12 @@ local function refreshSeaAndIslandUI(autoDetect)
 	if state.islandIdx > #islands then
 		state.islandIdx = 1
 	end
+	if state.questIslandIdx > #islands then
+		state.questIslandIdx = 1
+	end
 
 	titleLbl.Text = "≡ " .. HUB_NAME .. " (SEA " .. tostring(curSea) .. ")"
+	syncModeButtons()
 
 	for sNum, btn in pairs(seaButtons) do
 		local active = (sNum == curSea)
@@ -1521,12 +1690,14 @@ local function refreshSeaAndIslandUI(autoDetect)
 
 			table.insert(connections, itemBtn.MouseButton1Click:Connect(function()
 				state.islandIdx = idx
+				state.questIslandIdx = idx
 				islandHopIdx = idx
 				for i2, b2 in ipairs(islandItemButtons) do
 					local sel2 = (i2 == state.islandIdx)
 					b2.BackgroundColor3 = sel2 and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(36, 40, 52)
 					b2.Text = (sel2 and "▶ " or "  ") .. tostring(i2) .. ". " .. islands[i2].name
 				end
+				syncModeButtons()
 				saveState()
 			end))
 		end
@@ -1537,6 +1708,7 @@ for sNum = 1, 3 do
 	seaButtons[sNum] = addBtn(tpPage, "Sea " .. tostring(sNum), Color3.fromRGB(48, 54, 72), sNum, function()
 		state.detectedSea = sNum
 		state.islandIdx = 1
+		state.questIslandIdx = 1
 		islandHopIdx = 1
 		refreshSeaAndIslandUI(false)
 		saveState()
@@ -1747,6 +1919,8 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 
 	local activeNpcHrp = nil
 	local activeChestPart = nil
+	local questGoalPos = nil
+	local questPrompt = nil
 
 	if now - lastTargetPick >= 0.06 then
 		lastTargetPick = now
@@ -1774,34 +1948,48 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 				flyLookAt = nil
 			end
 		elseif state.npcFarm then
-			local okCur, _, curHrp = isValidAliveNpc(targetNpcModel)
-			if not okCur or (now - targetNpcAssignedAt > 35) then
-				local pickedNpc, nearestHrp = getNearestNPC()
-				targetNpcModel = pickedNpc
-				targetNpcAssignedAt = now
-				activeNpcHrp = nearestHrp
-			else
-				activeNpcHrp = curHrp
-			end
+			local questIsl = state.autoQuest and getSelectedQuestIsland() or nil
+			local needQuest = state.autoQuest and questIsl and (not hasActiveQuestGui())
 
-			if not activeNpcHrp then
-				local pickedNpc, pickedHrp = getNearestNPC()
-				targetNpcModel = pickedNpc
-				targetNpcAssignedAt = now
-				activeNpcHrp = pickedHrp
-			end
-
-			if activeNpcHrp then
-				flyGoalPos = activeNpcHrp.Position + Vector3.new(0, 7, 0)
-				flyLookAt = activeNpcHrp.Position
+			if needQuest then
+				questGoalPos, questPrompt = findQuestGiverTarget(questIsl)
+				if questGoalPos then
+					flyGoalPos = questGoalPos
+					flyLookAt = questGoalPos
+				end
 			else
-				flyGoalPos = nil
-				flyLookAt = nil
+				local okCur, _, curHrp = isValidAliveNpc(targetNpcModel)
+				if not okCur or (now - targetNpcAssignedAt > 35) then
+					local pickedNpc, nearestHrp = getNearestNPC(questIsl)
+					targetNpcModel = pickedNpc
+					targetNpcAssignedAt = now
+					activeNpcHrp = nearestHrp
+				else
+					activeNpcHrp = curHrp
+				end
+
+				if not activeNpcHrp then
+					local pickedNpc, pickedHrp = getNearestNPC(questIsl)
+					targetNpcModel = pickedNpc
+					targetNpcAssignedAt = now
+					activeNpcHrp = pickedHrp
+				end
+
+				if activeNpcHrp then
+					flyGoalPos = activeNpcHrp.Position + Vector3.new(0, 7, 0)
+					flyLookAt = activeNpcHrp.Position
+				elseif questIsl then
+					flyGoalPos = questIsl.pos + Vector3.new(0, 10, 0)
+					flyLookAt = questIsl.pos
+				else
+					flyGoalPos = nil
+					flyLookAt = nil
+				end
 			end
 		end
 	end
 
-	if state.npcFarm and not activeNpcHrp and targetNpcModel then
+	if state.npcFarm and not questGoalPos and not activeNpcHrp and targetNpcModel then
 		local okNpc, _, hrp = isValidAliveNpc(targetNpcModel)
 		if okNpc and hrp then
 			activeNpcHrp = hrp
@@ -1830,6 +2018,13 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 			root.CFrame = CFrame.lookAt(flyGoalPos, flyLookAt or flyGoalPos)
 			if not (state.fruitTp or state.chestFarm or state.npcFarm or state.flyToIsland) then
 				flyGoalPos = nil
+			end
+		end
+
+		if state.npcFarm and questGoalPos and (questGoalPos - root.Position).Magnitude <= 14 then
+			if now - lastQuestInteract >= 1.5 then
+				lastQuestInteract = now
+				triggerQuestInteract(root, questPrompt)
 			end
 		end
 
