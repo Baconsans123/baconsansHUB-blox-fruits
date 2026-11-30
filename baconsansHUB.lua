@@ -530,10 +530,11 @@ local function getMobLevel(mob)
 	return nil
 end
 
-local function findNpcTarget()
+-- Мобильно-дружелюбный автофарм: плавный подлёт над мобом и удержание позиции без притягивания мобов
+local function getMobileAutofarmGoal()
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
-	if not root then return nil end
+	if not root then return nil, nil end
 
 	local enemiesFolder = Workspace:FindFirstChild("Enemies")
 	local pool = enemiesFolder and enemiesFolder:GetChildren() or enemyList
@@ -541,7 +542,7 @@ local function findNpcTarget()
 	local bestPos = nil
 	local bestScore = math.huge
 
-	for i = #pool, 1, -1 do
+	for i = 1, #pool do
 		local obj = pool[i]
 		if obj and obj:IsA("Model") and obj.Parent and isHostileMob(obj, char) then
 			local hum = obj:FindFirstChildOfClass("Humanoid")
@@ -562,7 +563,11 @@ local function findNpcTarget()
 			end
 		end
 	end
-	return bestPos
+
+	if not bestPos then
+		return nil, nil
+	end
+	return bestPos + Vector3.new(0, state.farmHeight, 0), bestPos
 end
 
 local lastAutoSwing = 0
@@ -597,7 +602,7 @@ local function stepFarmCombat(hasNpcTarget)
 
 	equipSelectedOnce(false)
 	local now = os.clock()
-	if now - lastAutoSwing >= 0.16 then
+	if now - lastAutoSwing >= 0.15 then
 		lastAutoSwing = now
 		local equipped = char:FindFirstChildOfClass("Tool")
 		if equipped then
@@ -856,7 +861,7 @@ table.insert(connections, topBar.InputBegan:Connect(function(input)
 end))
 
 table.insert(connections, topBar.InputChanged:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch then
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 		if dragging and not dragInputObj then
 			dragInputObj = input
 		end
@@ -1292,10 +1297,10 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 			flyGoalPos = cPart and (cPart.Position + Vector3.new(0, 2.0, 0)) or nil
 			flyLookAt = cPart and cPart.Position or nil
 		elseif state.autoFarmNpc then
-			local npcPos = findNpcTarget()
-			hasNpcTarget = npcPos ~= nil
-			flyGoalPos = npcPos and (npcPos + Vector3.new(0, state.farmHeight, 0)) or nil
-			flyLookAt = npcPos
+			local goalPos, lookPos = getMobileAutofarmGoal()
+			hasNpcTarget = goalPos ~= nil
+			flyGoalPos = goalPos
+			flyLookAt = lookPos
 		end
 	elseif state.autoFarmNpc then
 		hasNpcTarget = flyGoalPos ~= nil
