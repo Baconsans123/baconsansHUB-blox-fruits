@@ -177,4 +177,25 @@ task.spawn(function()
 			if not enemy then return end
 
 			local eHRP = enemy:FindFirstChild("HumanoidRootPart")
-			local eHum = enemy:FindFirstChildOfClass("
+			local eHum = enemy:FindFirstChildOfClass("Humanoid")
+
+			while Config.AutoFarm and enemy.Parent and eHRP and eHum and eHum.Health > 0 do
+				if hum.Health <= 0 then break end
+
+				-- Позиционирование чуть выше/сзади врага
+				local targetCFrame = eHRP.CFrame * CFrame.new(0, Config.FarmDistance, 0) * CFrame.Angles(math.rad(-25), 0, 0)
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
+				hrp.CFrame = targetCFrame
+
+				performAttack(char)
+				task.wait(Config.AttackDelay)
+			end
+		end)
+
+		if not ok then
+			warn("[BF Script Error]:", tostring(err))
+			task.wait(0.5)
+		end
+	end
+end)
