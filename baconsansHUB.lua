@@ -3,7 +3,6 @@ local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local HUB_NAME = "baconsansHUB"
 
@@ -146,7 +145,6 @@ local function isFruit(inst)
 	return false
 end
 
--- В Blox Fruits сундуки — это Chest / Chest1 / Chest2 / Chest3 (или в контейнере сундуков), без деревянных ящиков/пропов карты
 local function isChestSpawned(inst)
 	if not inst or not inst.Parent or inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
 	if claimedChests[inst] then return false end
@@ -516,6 +514,16 @@ local function equipSelectedOnce(force)
 	end
 end
 
+local function tryFireTouch(partA, partB)
+	if typeof(firetouchinterest) == "function" and partA and partB and partA:IsA("BasePart") and partB:IsA("BasePart") then
+		pcall(function()
+			firetouchinterest(partA, partB, 0)
+			firetouchinterest(partA, partB, 1)
+		end)
+	end
+end
+
+-- Механика в духе Redz/Speed: без притягивания мобов к себе; мягкий хитбокс + активация оружия и касание в радиусе
 local lastAuraSwing = 0
 local function stepKillAura()
 	if not state.killAura or not running then
@@ -555,31 +563,34 @@ local function stepKillAura()
 
 	equipSelectedOnce(false)
 
+	for _, entry in ipairs(targetsInRadius) do
+		if entry.root and entry.root:IsA("BasePart") then
+			if not modifiedHitboxes[entry.root] then
+				modifiedHitboxes[entry.root] = entry.root.Size
+			end
+			pcall(function()
+				entry.root.CanCollide = false
+				entry.root.Size = Vector3.new(7, 7, 7)
+			end)
+		end
+	end
+
 	local now = os.clock()
 	if now - lastAuraSwing >= 0.14 then
 		lastAuraSwing = now
 		local equipped = char:FindFirstChildOfClass("Tool")
-
-		for _, entry in ipairs(targetsInRadius) do
-			if entry.root and entry.root:IsA("BasePart") then
-				if not modifiedHitboxes[entry.root] then
-					modifiedHitboxes[entry.root] = entry.root.Size
-				end
-				pcall(function()
-					entry.root.CanCollide = false
-					entry.root.Size = Vector3.new(10, 10, 10)
-					if entry.dist > 14 then
-						local pullPos = root.Position + root.CFrame.LookVector * 7
-						entry.root.CFrame = CFrame.new(pullPos)
-					end
-				end)
-			end
-		end
+		local weaponPart = equipped and (equipped:FindFirstChild("Handle", true) or equipped:FindFirstChildWhichIsA("BasePart", true)) or root
 
 		if equipped then
 			pcall(function()
 				equipped:Activate()
 			end)
+		end
+
+		for _, entry in ipairs(targetsInRadius) do
+			if entry.root and entry.root:IsA("BasePart") then
+				tryFireTouch(weaponPart, entry.root)
+			end
 		end
 	end
 end
