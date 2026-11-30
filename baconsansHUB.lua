@@ -1,5 +1,6 @@
--- Blox Fruits Kill Aura + Dark Blue/Purple Gradient UI (Luau)
+-- Blox Fruits 360 Spin Fast Hit + Dark Blue/Purple Gradient UI (Luau)
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
 local VirtualUser = game:GetService("VirtualUser")
 local VirtualInputManager = game:GetService("VirtualInputManager")
@@ -8,17 +9,16 @@ local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 
 local Config = {
-	KillAura = false,
-	AutoSkill = false,
-	AuraRange = 45,
-	FarmDistance = 10,
-	MoveToTarget = false,
-	AttackDelay = 0.14,
-	SkillCooldown = 0.45,
+	SpinAttack = false,    -- Постоянный быстрый удар вокруг себя
+	AutoSkill = false,     -- Авто-скиллы Z/X/C/V
+	SpinSpeed = 28,        -- Скорость вращения вокруг себя (рад/сек)
+	HitDelay = 0.03,       -- Интервал между ударами (чем меньше, тем чаще)
+	SkillCooldown = 0.25,  -- Кулдаун прожатия скиллов
 	Skills = { "Z", "X", "C", "V" }
 }
 
 local ScriptClosed = false
+local SpinAngle = 0
 
 LocalPlayer.Idled:Connect(function()
 	if ScriptClosed then return end
@@ -31,29 +31,6 @@ local function getCharacter()
 	local hrp = char:WaitForChild("HumanoidRootPart", 10)
 	local hum = char:WaitForChild("Humanoid", 10)
 	return char, hrp, hum
-end
-
-local function getClosestEnemyInRange(hrp, maxRange)
-	local enemiesFolder = workspace:FindFirstChild("Enemies")
-	if not enemiesFolder then return nil end
-
-	local closest = nil
-	local shortestDist = maxRange or math.huge
-
-	for _, enemy in ipairs(enemiesFolder:GetChildren()) do
-		local eHRP = enemy:FindFirstChild("HumanoidRootPart")
-		local eHum = enemy:FindFirstChildOfClass("Humanoid")
-
-		if eHRP and eHum and eHum.Health > 0 then
-			local dist = (hrp.Position - eHRP.Position).Magnitude
-			if dist <= shortestDist then
-				shortestDist = dist
-				closest = enemy
-			end
-		end
-	end
-
-	return closest
 end
 
 local function ensureEquippedTool(char, hum)
@@ -69,17 +46,11 @@ local function ensureEquippedTool(char, hum)
 		local tool = backpack:FindFirstChildOfClass("Tool")
 		if tool then
 			hum:EquipTool(tool)
-			task.wait(0.05)
 			return char:FindFirstChildOfClass("Tool")
 		end
 	end
 
 	return nil
-end
-
-local function aimAt(targetPos)
-	if not Camera or not targetPos then return end
-	Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, targetPos)
 end
 
 local function pressSkillKey(keyName)
@@ -88,17 +59,18 @@ local function pressSkillKey(keyName)
 
 	pcall(function()
 		VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
-		task.wait(0.04)
+		task.wait(0.02)
 		VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
 	end)
 end
 
-local function performBasicAttack(char, hum, targetPos)
+local function fastHitAround(char, hum, hrp)
 	local tool = ensureEquippedTool(char, hum)
 	if not tool then return end
 
-	if targetPos then
-		aimAt(targetPos)
+	local pivot = hrp.Position + Vector3.new(math.cos(SpinAngle) * 14, 0, math.sin(SpinAngle) * 14)
+	if Camera then
+		Camera.CFrame = CFrame.lookAt(Camera.CFrame.Position, pivot)
 	end
 
 	pcall(function()
@@ -106,9 +78,11 @@ local function performBasicAttack(char, hum, targetPos)
 	end)
 
 	pcall(function()
-		VirtualInputManager:SendMouseButtonEvent(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2, 0, true, game, 1)
-		task.wait(0.02)
-		VirtualInputManager:SendMouseButtonEvent(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2, 0, false, game, 1)
+		local cx = Camera and Camera.ViewportSize.X / 2 or 500
+		local cy = Camera and Camera.ViewportSize.Y / 2 or 500
+		VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+		task.wait(0.01)
+		VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
 	end)
 end
 
@@ -125,19 +99,18 @@ end
 
 local function createUI()
 	local pg = LocalPlayer:WaitForChild("PlayerGui")
-	local old = pg:FindFirstChild("BF_GradientHub")
+	local old = pg:FindFirstChild("BF_SpinHub")
 	if old then old:Destroy() end
 
-	local expandedSize = UDim2.fromOffset(276, 232)
-	local collapsedSize = UDim2.fromOffset(276, 46)
+	local expandedSize = UDim2.fromOffset(278, 224)
+	local collapsedSize = UDim2.fromOffset(278, 46)
 
 	local gui = Instance.new("ScreenGui")
-	gui.Name = "BF_GradientHub"
+	gui.Name = "BF_SpinHub"
 	gui.ResetOnSpawn = false
 	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 	gui.Parent = pg
 
-	-- Главное окно с тёмно-сине-тёмно-фиолетовым градиентом
 	local frame = Instance.new("Frame")
 	frame.Size = expandedSize
 	frame.Position = UDim2.fromScale(0.05, 0.30)
@@ -158,7 +131,6 @@ local function createUI()
 	stroke.Parent = frame
 	applyGradient(stroke, Color3.fromRGB(66, 118, 255), Color3.fromRGB(158, 72, 255), 35)
 
-	-- Шапка
 	local header = Instance.new("Frame")
 	header.Size = UDim2.new(1, 0, 0, 46)
 	header.BackgroundColor3 = Color3.fromRGB(10, 14, 36)
@@ -179,14 +151,13 @@ local function createUI()
 	title.Size = UDim2.new(1, -104, 1, 0)
 	title.Position = UDim2.fromOffset(30, 0)
 	title.BackgroundTransparency = 1
-	title.Text = "AURA HUB  •  BLOX FRUITS"
+	title.Text = "360 SPIN HIT  •  BF"
 	title.TextColor3 = Color3.fromRGB(238, 242, 255)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 13
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.Parent = header
 
-	-- Кнопка "-" (свернуть / развернуть)
 	local minBtn = Instance.new("TextButton")
 	minBtn.Size = UDim2.fromOffset(28, 28)
 	minBtn.Position = UDim2.new(1, -68, 0, 9)
@@ -198,7 +169,6 @@ local function createUI()
 	minBtn.Parent = header
 	Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 8)
 
-	-- Кнопка "×" (закрыть и выключить)
 	local closeBtn = Instance.new("TextButton")
 	closeBtn.Size = UDim2.fromOffset(28, 28)
 	closeBtn.Position = UDim2.new(1, -34, 0, 9)
@@ -241,13 +211,12 @@ local function createUI()
 
 	closeBtn.MouseButton1Click:Connect(function()
 		ScriptClosed = true
-		Config.KillAura = false
+		Config.SpinAttack = false
 		Config.AutoSkill = false
-		Config.MoveToTarget = false
 		local tween = TweenService:Create(
 			frame,
 			TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
-			{ Size = UDim2.fromOffset(276, 0) }
+			{ Size = UDim2.fromOffset(278, 0) }
 		)
 		tween:Play()
 		tween.Completed:Once(function()
@@ -257,7 +226,7 @@ local function createUI()
 
 	local function makeToggle(labelText, yPos, initial, onToggle)
 		local btn = Instance.new("TextButton")
-		btn.Size = UDim2.new(1, 0, 0, 36)
+		btn.Size = UDim2.new(1, 0, 0, 38)
 		btn.Position = UDim2.fromOffset(0, yPos)
 		btn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 		btn.Text = ""
@@ -314,99 +283,92 @@ local function createUI()
 		end)
 	end
 
-	makeToggle("Kill Aura", 0, Config.KillAura, function(v) Config.KillAura = v end)
-	makeToggle("Auto Skill (Z/X/C/V)", 44, Config.AutoSkill, function(v) Config.AutoSkill = v end)
-	makeToggle("TP to Target", 88, Config.MoveToTarget, function(v) Config.MoveToTarget = v end)
+	makeToggle("Always Spin Hit (360°)", 0, Config.SpinAttack, function(v) Config.SpinAttack = v end)
+	makeToggle("Fast Skills (Z/X/C/V)", 46, Config.AutoSkill, function(v) Config.AutoSkill = v end)
 
-	-- Поле ввода радиуса киллауры
-	local rangeBox = Instance.new("TextBox")
-	rangeBox.Size = UDim2.new(1, 0, 0, 32)
-	rangeBox.Position = UDim2.fromOffset(0, 134)
-	rangeBox.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	rangeBox.Text = "Aura Range: " .. tostring(Config.AuraRange) .. " studs"
-	rangeBox.TextColor3 = Color3.fromRGB(214, 224, 255)
-	rangeBox.Font = Enum.Font.GothamMedium
-	rangeBox.TextSize = 12
-	rangeBox.Parent = body
-	Instance.new("UICorner", rangeBox).CornerRadius = UDim.new(0, 8)
-	applyGradient(rangeBox, Color3.fromRGB(16, 24, 62), Color3.fromRGB(42, 16, 72), 90)
+	local delayBox = Instance.new("TextBox")
+	delayBox.Size = UDim2.new(1, 0, 0, 34)
+	delayBox.Position = UDim2.fromOffset(0, 96)
+	delayBox.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	delayBox.Text = "Hit Delay: " .. tostring(Config.HitDelay) .. "s"
+	delayBox.TextColor3 = Color3.fromRGB(214, 224, 255)
+	delayBox.Font = Enum.Font.GothamMedium
+	delayBox.TextSize = 12
+	delayBox.Parent = body
+	Instance.new("UICorner", delayBox).CornerRadius = UDim.new(0, 8)
+	applyGradient(delayBox, Color3.fromRGB(16, 24, 62), Color3.fromRGB(42, 16, 72), 90)
 
 	local boxStroke = Instance.new("UIStroke")
 	boxStroke.Thickness = 1
 	boxStroke.Color = Color3.fromRGB(86, 102, 185)
 	boxStroke.Transparency = 0.45
-	boxStroke.Parent = rangeBox
+	boxStroke.Parent = delayBox
 
-	rangeBox.FocusLost:Connect(function()
-		local num = tonumber(rangeBox.Text:match("%d+"))
+	delayBox.FocusLost:Connect(function()
+		local num = tonumber(delayBox.Text:match("[%d%.]+"))
 		if num and num > 0 then
-			Config.AuraRange = math.clamp(num, 5, 250)
+			Config.HitDelay = math.clamp(num, 0.01, 1)
 		end
-		rangeBox.Text = "Aura Range: " .. tostring(Config.AuraRange) .. " studs"
+		delayBox.Text = "Hit Delay: " .. tostring(Config.HitDelay) .. "s"
 	end)
 end
 
 createUI()
 
+-- Плавное кручение вокруг себя каждый кадр
+RunService.Heartbeat:Connect(function(dt)
+	if ScriptClosed or not Config.SpinAttack then return end
+	SpinAngle = (SpinAngle + Config.SpinSpeed * dt) % (math.pi * 2)
+
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hrp and hum and hum.Health > 0 then
+		hrp.CFrame = CFrame.new(hrp.Position) * CFrame.Angles(0, SpinAngle, 0)
+	end
+end)
+
+-- Быстрый постоянный удар вокруг себя
 task.spawn(function()
-	while task.wait(Config.AttackDelay) do
-		if ScriptClosed then break end
-		if not Config.KillAura then continue end
-
-		local ok, err = pcall(function()
-			local char, hrp, hum = getCharacter()
-			if not hrp or not hum or hum.Health <= 0 then return end
-
-			local enemy = getClosestEnemyInRange(hrp, Config.AuraRange)
-			if not enemy then return end
-
-			local eHRP = enemy:FindFirstChild("HumanoidRootPart")
-			local eHum = enemy:FindFirstChildOfClass("Humanoid")
-			if not eHRP or not eHum or eHum.Health <= 0 then return end
-
-			if Config.MoveToTarget then
-				hrp.AssemblyLinearVelocity = Vector3.zero
-				hrp.AssemblyAngularVelocity = Vector3.zero
-				hrp.CFrame = eHRP.CFrame * CFrame.new(0, Config.FarmDistance, 0) * CFrame.Angles(math.rad(-25), 0, 0)
+	while not ScriptClosed do
+		if Config.SpinAttack then
+			local ok, err = pcall(function()
+				local char, hrp, hum = getCharacter()
+				if hrp and hum and hum.Health > 0 then
+					fastHitAround(char, hum, hrp)
+				end
+			end)
+			if not ok then
+				warn("[Spin Hit Error]:", tostring(err))
 			end
-
-			performBasicAttack(char, hum, eHRP.Position)
-		end)
-
-		if not ok then
-			warn("[KillAura Attack Error]:", tostring(err))
+			task.wait(Config.HitDelay)
+		else
+			task.wait(0.1)
 		end
 	end
 end)
 
+-- Быстрое прожатие скиллов во время кругового удара
 task.spawn(function()
-	while task.wait(Config.SkillCooldown) do
-		if ScriptClosed then break end
-		if not Config.KillAura or not Config.AutoSkill then continue end
-
-		local ok, err = pcall(function()
-			local char, hrp, hum = getCharacter()
-			if not hrp or not hum or hum.Health <= 0 then return end
-
-			local enemy = getClosestEnemyInRange(hrp, Config.AuraRange)
-			if not enemy then return end
-
-			local eHRP = enemy:FindFirstChild("HumanoidRootPart")
-			local eHum = enemy:FindFirstChildOfClass("Humanoid")
-			if not eHRP or not eHum or eHum.Health <= 0 then return end
-
-			ensureEquippedTool(char, hum)
-			aimAt(eHRP.Position)
-
-			for _, key in ipairs(Config.Skills) do
-				if ScriptClosed or not Config.KillAura or not Config.AutoSkill then break end
-				pressSkillKey(key)
-				task.wait(0.08)
+	while not ScriptClosed do
+		if Config.SpinAttack and Config.AutoSkill then
+			local ok, err = pcall(function()
+				local char, hrp, hum = getCharacter()
+				if hrp and hum and hum.Health > 0 then
+					ensureEquippedTool(char, hum)
+					for _, key in ipairs(Config.Skills) do
+						if ScriptClosed or not Config.SpinAttack or not Config.AutoSkill then break end
+						pressSkillKey(key)
+						task.wait(0.04)
+					end
+				end
+			end)
+			if not ok then
+				warn("[Spin Skill Error]:", tostring(err))
 			end
-		end)
-
-		if not ok then
-			warn("[KillAura Skill Error]:", tostring(err))
+			task.wait(Config.SkillCooldown)
+		else
+			task.wait(0.1)
 		end
 	end
 end)
