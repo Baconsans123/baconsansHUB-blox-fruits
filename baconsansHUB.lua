@@ -96,7 +96,6 @@ local connections = {}
 local running = true
 local isDestroying = false
 local isScanningWorld = false
-local modifiedHitboxes = {}
 local claimedChests = {}
 local currentChestTarget = nil
 local currentChestArriveTime = 0
@@ -125,7 +124,7 @@ local function getAnchor(inst)
 end
 
 local function getMobRootAndPos(model)
-	local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
+	local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("UpperRoot") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
 	if root and root:IsA("BasePart") then
 		return root, root.Position
 	end
@@ -219,17 +218,6 @@ local function isHostileMob(model, char)
 
 	local root = getMobRootAndPos(model)
 	return root ~= nil
-end
-
-local function restoreHitboxes()
-	for part, origSize in pairs(modifiedHitboxes) do
-		if part and part.Parent and part:IsA("BasePart") then
-			pcall(function()
-				part.Size = origSize
-			end)
-		end
-	end
-	table.clear(modifiedHitboxes)
 end
 
 local espCache = {}
@@ -514,87 +502,6 @@ local function equipSelectedOnce(force)
 	end
 end
 
-local function tryFireTouch(partA, partB)
-	if typeof(firetouchinterest) == "function" and partA and partB and partA:IsA("BasePart") and partB:IsA("BasePart") then
-		pcall(function()
-			firetouchinterest(partA, partB, 0)
-			firetouchinterest(partA, partB, 1)
-		end)
-	end
-end
-
--- Механика в духе Redz/Speed: без притягивания мобов к себе; мягкий хитбокс + активация оружия и касание в радиусе
-local lastAuraSwing = 0
-local function stepKillAura()
-	if not state.killAura or not running then
-		restoreHitboxes()
-		return
-	end
-
-	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not (root and hum and hum.Health > 0) then
-		return
-	end
-
-	local enemiesFolder = Workspace:FindFirstChild("Enemies")
-	local candidates = enemiesFolder and enemiesFolder:GetChildren() or enemyList
-	local targetsInRadius = {}
-
-	for i = #candidates, 1, -1 do
-		local mob = candidates[i]
-		if mob and mob:IsA("Model") and mob.Parent and isHostileMob(mob, char) then
-			local mHum = mob:FindFirstChildOfClass("Humanoid")
-			local mRoot, mPos = getMobRootAndPos(mob)
-			if mHum and mHum.Health > 0 and mRoot and mPos then
-				local dist = (mPos - root.Position).Magnitude
-				if dist <= state.auraRadius then
-					table.insert(targetsInRadius, { model = mob, root = mRoot, pos = mPos, dist = dist })
-				end
-			end
-		end
-	end
-
-	if #targetsInRadius == 0 then
-		restoreHitboxes()
-		return
-	end
-
-	equipSelectedOnce(false)
-
-	for _, entry in ipairs(targetsInRadius) do
-		if entry.root and entry.root:IsA("BasePart") then
-			if not modifiedHitboxes[entry.root] then
-				modifiedHitboxes[entry.root] = entry.root.Size
-			end
-			pcall(function()
-				entry.root.CanCollide = false
-				entry.root.Size = Vector3.new(7, 7, 7)
-			end)
-		end
-	end
-
-	local now = os.clock()
-	if now - lastAuraSwing >= 0.14 then
-		lastAuraSwing = now
-		local equipped = char:FindFirstChildOfClass("Tool")
-		local weaponPart = equipped and (equipped:FindFirstChild("Handle", true) or equipped:FindFirstChildWhichIsA("BasePart", true)) or root
-
-		if equipped then
-			pcall(function()
-				equipped:Activate()
-			end)
-		end
-
-		for _, entry in ipairs(targetsInRadius) do
-			if entry.root and entry.root:IsA("BasePart") then
-				tryFireTouch(weaponPart, entry.root)
-			end
-		end
-	end
-end
-
 local function getPlayerLevel()
 	local ls = player:FindFirstChild("leaderstats")
 	if ls then
@@ -628,36 +535,77 @@ local function findNpcTarget()
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not root then return nil end
 
+	local enemiesFolder = Workspace:FindFirstChild("Enemies")
+	local pool = enemiesFolder and enemiesFolder:GetChildren() or enemyList
 	local pLvl = getPlayerLevel()
 	local bestPos = nil
 	local bestScore = math.huge
 
-	for i = #enemyList, 1, -1 do
-		local obj = enemyList[i]
-		local hum = obj and obj:FindFirstChildOfClass("Humanoid")
-		local mPos = nil
-		if obj and obj.Parent and isHostileMob(obj, char) and hum and hum.Health > 0 then
+	for i = #pool, 1, -1 do
+		local obj = pool[i]
+		if obj and obj:IsA("Model") and obj.Parent and isHostileMob(obj, char) then
+			local hum = obj:FindFirstChildOfClass("Humanoid")
 			local _, pos = getMobRootAndPos(obj)
-			mPos = pos
-		end
-		if not mPos then
-			table.remove(enemyList, i)
-		else
-			local dist = (mPos - root.Position).Magnitude
-			local score = dist
-			if state.targetMode == "Level" then
-				local mLvl = getMobLevel(obj)
-				if mLvl then
-					score = math.abs(mLvl - pLvl) * 200 + dist * 0.05
+			if hum and hum.Health > 0 and pos then
+				local dist = (pos - root.Position).Magnitude
+				local score = dist
+				if state.targetMode == "Level" then
+					local mLvl = getMobLevel(obj)
+					if mLvl then
+						score = math.abs(mLvl - pLvl) * 200 + dist * 0.05
+					end
 				end
-			end
-			if score < bestScore then
-				bestScore = score
-				bestPos = mPos
+				if score < bestScore then
+					bestScore = score
+					bestPos = pos
+				end
 			end
 		end
 	end
 	return bestPos
+end
+
+local lastAutoSwing = 0
+local function stepFarmCombat(hasNpcTarget)
+	if not running then return end
+	if not (state.autoFarmNpc or state.killAura) then return end
+
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (root and hum and hum.Health > 0) then return end
+
+	local hasMobInAura = false
+	if state.killAura then
+		local enemiesFolder = Workspace:FindFirstChild("Enemies")
+		local pool = enemiesFolder and enemiesFolder:GetChildren() or enemyList
+		for i = 1, #pool do
+			local mob = pool[i]
+			if mob and mob:IsA("Model") and mob.Parent and isHostileMob(mob, char) then
+				local mHum = mob:FindFirstChildOfClass("Humanoid")
+				local _, mPos = getMobRootAndPos(mob)
+				if mHum and mHum.Health > 0 and mPos and (mPos - root.Position).Magnitude <= state.auraRadius then
+					hasMobInAura = true
+					break
+				end
+			end
+		end
+	end
+
+	local shouldFight = (state.autoFarmNpc and hasNpcTarget) or (state.killAura and hasMobInAura)
+	if not shouldFight then return end
+
+	equipSelectedOnce(false)
+	local now = os.clock()
+	if now - lastAutoSwing >= 0.16 then
+		lastAutoSwing = now
+		local equipped = char:FindFirstChildOfClass("Tool")
+		if equipped then
+			pcall(function()
+				equipped:Activate()
+			end)
+		end
+	end
 end
 
 local function markChestDone(obj)
@@ -804,8 +752,6 @@ local function destroyHub()
 	currentChestTarget = nil
 	currentChestArriveTime = 0
 
-	restoreHitboxes()
-
 	for _, conn in ipairs(connections) do
 		pcall(function()
 			conn:Disconnect()
@@ -910,7 +856,7 @@ table.insert(connections, topBar.InputBegan:Connect(function(input)
 end))
 
 table.insert(connections, topBar.InputChanged:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType.Touch then
 		if dragging and not dragInputObj then
 			dragInputObj = input
 		end
@@ -1103,6 +1049,8 @@ addBtn(farmPage, "NPC Farm: OFF", Color3.fromRGB(130, 48, 48), 1, function(b)
 		state.chestFarm = false
 		currentChestTarget = nil
 		scanWorldChunked()
+	else
+		flyGoalPos = nil
 	end
 	b.Text = state.autoFarmNpc and "NPC Farm: ON" or "NPC Farm: OFF"
 	b.BackgroundColor3 = state.autoFarmNpc and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
@@ -1144,8 +1092,6 @@ addBtn(farmPage, "KillAura: OFF", Color3.fromRGB(130, 48, 48), 5, function(b)
 	if state.killAura then
 		equipSelectedOnce(true)
 		scanWorldChunked()
-	else
-		restoreHitboxes()
 	end
 end)
 
@@ -1333,6 +1279,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (root and hum and hum.Health > 0) then return end
 
+	local hasNpcTarget = false
 	local now = os.clock()
 	if now - lastTargetPick >= 0.14 then
 		lastTargetPick = now
@@ -1346,9 +1293,12 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 			flyLookAt = cPart and cPart.Position or nil
 		elseif state.autoFarmNpc then
 			local npcPos = findNpcTarget()
+			hasNpcTarget = npcPos ~= nil
 			flyGoalPos = npcPos and (npcPos + Vector3.new(0, state.farmHeight, 0)) or nil
 			flyLookAt = npcPos
 		end
+	elseif state.autoFarmNpc then
+		hasNpcTarget = flyGoalPos ~= nil
 	end
 
 	if flyGoalPos then
@@ -1365,7 +1315,5 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 		end
 	end
 
-	if state.killAura then
-		stepKillAura()
-	end
+	stepFarmCombat(hasNpcTarget)
 end))
