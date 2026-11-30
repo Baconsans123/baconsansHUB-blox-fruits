@@ -79,10 +79,11 @@ local state = {
 	farmHeight = 11,
 	targetMode = "Nearest",
 	selectedSlot = 1,
-	flySpeed = 180,
+	flySpeed = 240,
 	espFruits = true,
-	espChests = false,
+	espChests = true,
 	espPlayers = false,
+	espMaxDistance = 50000,
 	fpsBoost = false,
 	minimized = false,
 	activeTab = "Farm",
@@ -124,7 +125,7 @@ local function getAnchor(inst)
 end
 
 local function getMobRootAndPos(model)
-	local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("UpperRoot") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
+	local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
 	if root and root:IsA("BasePart") then
 		return root, root.Position
 	end
@@ -241,7 +242,7 @@ local function clearAllEsp()
 	table.clear(espCache)
 end
 
-local function setEsp(inst, enabled, color, tag)
+local function setEsp(inst, enabled, color, tag, maxDist)
 	if not enabled or not running then
 		clearEsp(inst)
 		return
@@ -250,6 +251,19 @@ local function setEsp(inst, enabled, color, tag)
 	if not part then
 		clearEsp(inst)
 		return
+	end
+
+	local limitDist = maxDist or state.espMaxDistance
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local distText = ""
+	if root then
+		local d = math.floor((part.Position - root.Position).Magnitude)
+		if d > limitDist then
+			clearEsp(inst)
+			return
+		end
+		distText = " [" .. tostring(d) .. "m]"
 	end
 
 	local entry = espCache[inst]
@@ -266,9 +280,9 @@ local function setEsp(inst, enabled, color, tag)
 		local bb = Instance.new("BillboardGui")
 		bb.Name = HUB_NAME .. "_ESP_BB"
 		bb.AlwaysOnTop = true
-		bb.Size = UDim2.fromOffset(140, 22)
+		bb.Size = UDim2.fromOffset(175, 22)
 		bb.StudsOffset = Vector3.new(0, 2.5, 0)
-		bb.MaxDistance = 15000
+		bb.MaxDistance = limitDist
 		bb.Adornee = part
 		bb.Parent = gui
 
@@ -290,10 +304,11 @@ local function setEsp(inst, enabled, color, tag)
 		entry.hl.FillColor = color
 	end
 	if entry.bb then
+		entry.bb.MaxDistance = limitDist
 		entry.bb.Enabled = true
 	end
 	if entry.lbl then
-		entry.lbl.Text = tag .. " " .. inst.Name
+		entry.lbl.Text = tag .. " " .. inst.Name .. distText
 		entry.lbl.TextColor3 = color
 	end
 end
@@ -304,11 +319,11 @@ local function refreshEsp()
 		if not inst or not inst.Parent then
 			clearEsp(inst)
 		elseif isFruit(inst) then
-			setEsp(inst, state.espFruits, Color3.fromRGB(255, 220, 70), "[F]")
+			setEsp(inst, state.espFruits, Color3.fromRGB(255, 220, 70), "[F]", state.espMaxDistance)
 		elseif isChestSpawned(inst) then
-			setEsp(inst, state.espChests, Color3.fromRGB(85, 255, 140), "[C]")
+			setEsp(inst, state.espChests, Color3.fromRGB(85, 255, 140), "[C]", state.espMaxDistance)
 		elseif Players:GetPlayerFromCharacter(inst) then
-			setEsp(inst, state.espPlayers, Color3.fromRGB(255, 75, 75), "[P]")
+			setEsp(inst, state.espPlayers, Color3.fromRGB(255, 75, 75), "[P]", state.espMaxDistance)
 		else
 			clearEsp(inst)
 		end
@@ -317,21 +332,21 @@ local function refreshEsp()
 	if state.espFruits then
 		for _, obj in ipairs(fruitList) do
 			if obj and obj.Parent and isFruit(obj) then
-				setEsp(obj, true, Color3.fromRGB(255, 220, 70), "[F]")
+				setEsp(obj, true, Color3.fromRGB(255, 220, 70), "[F]", state.espMaxDistance)
 			end
 		end
 	end
 	if state.espChests then
 		for _, obj in ipairs(chestList) do
 			if obj and obj.Parent and isChestSpawned(obj) then
-				setEsp(obj, true, Color3.fromRGB(85, 255, 140), "[C]")
+				setEsp(obj, true, Color3.fromRGB(85, 255, 140), "[C]", state.espMaxDistance)
 			end
 		end
 	end
 	if state.espPlayers then
 		for _, plr in ipairs(Players:GetPlayers()) do
 			if plr ~= player and plr.Character then
-				setEsp(plr.Character, true, Color3.fromRGB(255, 75, 75), "[P]")
+				setEsp(plr.Character, true, Color3.fromRGB(255, 75, 75), "[P]", state.espMaxDistance)
 			end
 		end
 	end
@@ -530,7 +545,6 @@ local function getMobLevel(mob)
 	return nil
 end
 
--- Мобильно-дружелюбный автофарм: плавный подлёт над мобом и удержание позиции без притягивания мобов
 local function getMobileAutofarmGoal()
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
@@ -1114,7 +1128,7 @@ addBtn(espPage, "ESP Fruits: ON", Color3.fromRGB(45, 135, 80), 1, function(b)
 	refreshEsp()
 end)
 
-addBtn(espPage, "ESP Chests: OFF", Color3.fromRGB(130, 48, 48), 2, function(b)
+addBtn(espPage, "ESP Chests: ON", Color3.fromRGB(45, 135, 80), 2, function(b)
 	state.espChests = not state.espChests
 	b.Text = state.espChests and "ESP Chests: ON" or "ESP Chests: OFF"
 	b.BackgroundColor3 = state.espChests and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
@@ -1126,6 +1140,11 @@ addBtn(espPage, "ESP Players: OFF", Color3.fromRGB(130, 48, 48), 3, function(b)
 	state.espPlayers = not state.espPlayers
 	b.Text = state.espPlayers and "ESP Players: ON" or "ESP Players: OFF"
 	b.BackgroundColor3 = state.espPlayers and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	refreshEsp()
+end)
+
+addSlider(espPage, "ESP Dist", 2000, 50000, state.espMaxDistance, 4, function(val)
+	state.espMaxDistance = val
 	refreshEsp()
 end)
 
@@ -1148,7 +1167,14 @@ end
 
 addBtn(tpPage, "FruitTP: OFF", Color3.fromRGB(130, 48, 48), 1, function(b)
 	state.fruitTp = not state.fruitTp
-	if not state.fruitTp then flyGoalPos = nil else scanWorldChunked() end
+	if not state.fruitTp then
+		flyGoalPos = nil
+	else
+		state.autoFarmNpc = false
+		state.chestFarm = false
+		currentChestTarget = nil
+		scanWorldChunked()
+	end
 	b.Text = state.fruitTp and "FruitTP: ON" or "FruitTP: OFF"
 	b.BackgroundColor3 = state.fruitTp and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
 end)
@@ -1176,7 +1202,7 @@ end)
 
 local setPage = pages["Settings"]
 
-addSlider(setPage, "Fly Speed", 50, 450, state.flySpeed, 1, function(val)
+addSlider(setPage, "Fly Speed", 80, 600, state.flySpeed, 1, function(val)
 	state.flySpeed = val
 end)
 
@@ -1256,7 +1282,7 @@ end
 local localGuiRef = activeGui
 task.spawn(function()
 	while running and localGuiRef and localGuiRef.Parent do
-		task.wait(12.0)
+		task.wait(8.0)
 		if not running or not localGuiRef or not localGuiRef.Parent then break end
 		scanWorldChunked()
 	end
