@@ -206,10 +206,9 @@ state.detectedSea = detectSea()
 local connections = {}
 local running = true
 local isScanningWorld = false
-local claimedChests = {}
-local currentChestTarget = nil
-local currentChestStartTime = 0
-local chestCooldownUntil = 0
+local visitedChests = {}
+local activeChest = nil
+local activeChestTick = 0
 
 local function getActiveSeaNumber()
 	return state.detectedSea or detectSea()
@@ -372,29 +371,24 @@ local function isLootItem(inst)
 	return false
 end
 
--- Только 3 типа честов: синий (1), жёлтый (2), серый (3)
-local function getChestTierInfo(inst)
-	local n = string.lower(inst.Name)
-	if string.find(n, "blue", 1, true) or string.find(n, "chest3", 1, true) or string.find(n, "diamond", 1, true) then
-		return 1, Color3.fromRGB(75, 185, 255)
-	elseif string.find(n, "yellow", 1, true) or string.find(n, "gold", 1, true) or string.find(n, "chest2", 1, true) then
-		return 2, Color3.fromRGB(255, 220, 65)
-	elseif string.find(n, "gray", 1, true) or string.find(n, "grey", 1, true) or string.find(n, "silver", 1, true) or string.find(n, "chest1", 1, true) then
-		return 3, Color3.fromRGB(190, 198, 210)
-	end
-	return nil, nil
-end
-
-local function isChestSpawned(inst)
+-- Классический Chest ESP / Chest Farm паттерн (Redz / Blox Fruits Chests)
+local function isChestValid(inst)
 	if not inst or not inst.Parent or inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
-	if claimedChests[inst] then return false end
 	if not (inst:IsA("Model") or inst:IsA("BasePart")) then return false end
 	if inst:FindFirstChildOfClass("Humanoid") then return false end
 	if Players:GetPlayerFromCharacter(inst) or (inst.Parent and Players:GetPlayerFromCharacter(inst.Parent)) then return false end
-	if inst:IsA("BasePart") and (inst.Size.X > 14 or inst.Size.Y > 14 or inst.Size.Z > 14) then return false end
+	if inst:IsA("BasePart") and (inst.Size.X > 16 or inst.Size.Y > 16 or inst.Size.Z > 16) then return false end
 
-	local tier = getChestTierInfo(inst)
-	if not tier then
+	local n = string.lower(inst.Name)
+	local pName = inst.Parent and string.lower(inst.Parent.Name) or ""
+
+	if string.find(n, "crate") or string.find(n, "wood") or string.find(n, "plank") or string.find(n, "door") or string.find(n, "island") or string.find(n, "npc") then
+		return false
+	end
+
+	local matchesName = (n == "chest") or string.find(n, "chest", 1, true) ~= nil
+	local matchesFolder = (pName == "chests") or (pName == "chest")
+	if not (matchesName or matchesFolder) then
 		return false
 	end
 
@@ -402,9 +396,10 @@ local function isChestSpawned(inst)
 		return false
 	end
 
-	local anchor = getAnchor(inst)
-	if not anchor then return false end
-	if anchor.Transparency >= 0.95 then return false end
+	local part = getAnchor(inst)
+	if not part or part.Transparency >= 0.95 then
+		return false
+	end
 
 	local prompt = inst:FindFirstChildOfClass("ProximityPrompt", true)
 	if prompt and not prompt.Enabled then
@@ -439,9 +434,8 @@ end
 local function classifyEspObject(inst)
 	if isFruit(inst) then
 		return "fruit", state.espFruits, Color3.fromRGB(255, 220, 70), resolveFruitName(inst)
-	elseif isChestSpawned(inst) then
-		local _, cColor = getChestTierInfo(inst)
-		return "chest", state.espChests, cColor, inst.Name
+	elseif isChestValid(inst) then
+		return "chest", state.espChests, Color3.fromRGB(85, 255, 140), inst.Name
 	elseif isTopMetal(inst) then
 		return "metal", state.espTopMetal, Color3.fromRGB(95, 205, 255), inst.Name
 	elseif isLootItem(inst) then
@@ -584,7 +578,7 @@ local function registerCandidate(obj)
 		if state.espFruits then syncEspForObject(obj, rootPos) end
 		return
 	end
-	if isChestSpawned(obj) then
+	if isChestValid(obj) then
 		table.insert(chestList, obj)
 		if state.espChests then syncEspForObject(obj, rootPos) end
 		return
@@ -620,7 +614,7 @@ local function scanWorldChunked()
 				if obj and obj.Parent then
 					if isFruit(obj) then
 						table.insert(newFruits, obj)
-					elseif isChestSpawned(obj) then
+					elseif isChestValid(obj) then
 						table.insert(newChests, obj)
 					elseif isTopMetal(obj) then
 						table.insert(newMetal, obj)
@@ -667,106 +661,82 @@ local function scanWorldChunked()
 	end)
 end
 
-local function triggerChestCollect(chestObj, anchorPart, root)
-	if not chestObj or not anchorPart then return end
-
+local function touchChest(chestObj, part, root)
+	if not chestObj or not part then return end
 	local prompt = chestObj:FindFirstChildOfClass("ProximityPrompt", true)
 	if prompt and prompt.Enabled then
 		pcall(function()
 			fireproximityprompt(prompt)
 		end)
 	end
-
-	if type(firetouchinterest) == "function" and root then
-		for _, d in ipairs(chestObj:GetDescendants()) do
-			if d:IsA("BasePart") then
-				pcall(function()
-					firetouchinterest(root, d, 0)
-					firetouchinterest(root, d, 1)
-				end)
-			end
-		end
-		if anchorPart:IsA("BasePart") then
-			pcall(function()
-				firetouchinterest(root, anchorPart, 0)
-				firetouchinterest(root, anchorPart, 1)
-			end)
-		end
+	if type(firetouchinterest) == "function" and root and part:IsA("BasePart") then
+		pcall(function()
+			firetouchinterest(root, part, 0)
+			firetouchinterest(root, part, 1)
+		end)
 	end
 end
 
-local function markChestDone(obj, skipCooldown)
-	if obj then
-		claimedChests[obj] = os.clock()
-		clearEsp(obj)
+local function releaseChest(chestObj)
+	if chestObj then
+		visitedChests[chestObj] = os.clock()
 	end
-	if currentChestTarget == obj then
-		currentChestTarget = nil
-		currentChestStartTime = 0
-		if not skipCooldown then
-			chestCooldownUntil = os.clock() + 0.25
-		end
+	if activeChest == chestObj then
+		activeChest = nil
+		activeChestTick = 0
 	end
 end
 
-local function findChestTarget()
+-- Цикл ChestFarm в стиле Redz ChestFarm: ближайший несобранный сундук + touch при подлёте + таймаут
+local function getNearestChestPart()
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not root then return nil end
 
 	local now = os.clock()
-	if now < chestCooldownUntil then
-		return nil
-	end
-
-	for cObj, t0 in pairs(claimedChests) do
-		if now - t0 > 25 then
-			claimedChests[cObj] = nil
+	for cObj, t in pairs(visitedChests) do
+		if now - t > 20 then
+			visitedChests[cObj] = nil
 		end
 	end
 
-	if currentChestTarget then
-		if not currentChestTarget.Parent or not isChestSpawned(currentChestTarget) then
-			markChestDone(currentChestTarget, false)
-		elseif now - currentChestStartTime > 4.5 then
-			markChestDone(currentChestTarget, false)
+	if activeChest then
+		if not activeChest.Parent or not isChestValid(activeChest) or visitedChests[activeChest] or (now - activeChestTick > 4) then
+			releaseChest(activeChest)
 		else
-			local curAnchor = getAnchor(currentChestTarget)
-			if curAnchor then
-				local dist = (curAnchor.Position - root.Position).Magnitude
-				if dist <= 7 then
-					triggerChestCollect(currentChestTarget, curAnchor, root)
-					if not currentChestTarget.Parent or not isChestSpawned(currentChestTarget) then
-						markChestDone(currentChestTarget, false)
+			local p = getAnchor(activeChest)
+			if p then
+				local dist = (p.Position - root.Position).Magnitude
+				if dist <= 6.5 then
+					touchChest(activeChest, p, root)
+					if not activeChest.Parent or not isChestValid(activeChest) then
+						releaseChest(activeChest)
 						return nil
 					end
 				end
-				return curAnchor
+				return p
 			else
-				markChestDone(currentChestTarget, false)
+				releaseChest(activeChest)
 			end
 		end
 	end
 
 	local bestPart = nil
-	local bestPrio = math.huge
 	local bestDist = math.huge
 
 	for i = #chestList, 1, -1 do
 		local obj = chestList[i]
-		if not isChestSpawned(obj) then
+		if not obj or not obj.Parent or not isChestValid(obj) then
 			clearEsp(obj)
 			table.remove(chestList, i)
-		else
+		elseif not visitedChests[obj] then
 			local p = getAnchor(obj)
 			if p then
-				local prio = getChestTierInfo(obj) or math.huge
 				local d = (p.Position - root.Position).Magnitude
-				if prio < bestPrio or (prio == bestPrio and d < bestDist) then
-					bestPrio = prio
+				if d < bestDist then
 					bestDist = d
-					currentChestTarget = obj
-					currentChestStartTime = now
+					activeChest = obj
+					activeChestTick = now
 					bestPart = p
 				end
 			end
@@ -829,8 +799,8 @@ local function destroyHub()
 	state.flyToIsland = false
 	flyGoalPos = nil
 	flyLookAt = nil
-	currentChestTarget = nil
-	currentChestStartTime = 0
+	activeChest = nil
+	activeChestTick = 0
 
 	for _, conn in ipairs(connections) do
 		pcall(function()
@@ -844,7 +814,7 @@ local function destroyHub()
 	table.clear(chestList)
 	table.clear(lootList)
 	table.clear(metalList)
-	table.clear(claimedChests)
+	table.clear(visitedChests)
 
 	local targetGui = activeGui
 	activeGui = nil
@@ -1182,11 +1152,10 @@ chestFarmBtn = addBtn(chestsPage, state.chestFarm and "Chest Farm: ON" or "Chest
 			flyIslandBtn.Text = "Fly To Island: OFF"
 			flyIslandBtn.BackgroundColor3 = Color3.fromRGB(130, 48, 48)
 		end
-		currentChestTarget = nil
-		currentChestStartTime = 0
-		chestCooldownUntil = 0
+		activeChest = nil
+		activeChestTick = 0
 	else
-		currentChestTarget = nil
+		activeChest = nil
 		if not state.fruitTp then
 			flyGoalPos = nil
 		end
@@ -1294,7 +1263,7 @@ flyIslandBtn = addBtn(tpPage, state.flyToIsland and "Fly To Island: ON" or "Fly 
 	if state.flyToIsland then
 		state.chestFarm = false
 		state.fruitTp = false
-		currentChestTarget = nil
+		activeChest = nil
 		if chestFarmBtn then
 			chestFarmBtn.Text = "Chest Farm: OFF"
 			chestFarmBtn.BackgroundColor3 = Color3.fromRGB(130, 48, 48)
@@ -1390,7 +1359,7 @@ scanWorldChunked()
 
 table.insert(connections, Workspace.DescendantAdded:Connect(function(obj)
 	if not running then return end
-	if isFruit(obj) or isChestSpawned(obj) or isTopMetal(obj) or isLootItem(obj) then
+	if isFruit(obj) or isChestValid(obj) or isTopMetal(obj) or isLootItem(obj) then
 		task.defer(function()
 			if running and obj and obj.Parent then
 				registerCandidate(obj)
@@ -1401,8 +1370,8 @@ end))
 
 table.insert(connections, Workspace.DescendantRemoving:Connect(function(obj)
 	if not running then return end
-	if currentChestTarget == obj then
-		markChestDone(obj, false)
+	if activeChest == obj then
+		releaseChest(obj)
 	end
 	if espCache[obj] then
 		clearEsp(obj)
@@ -1455,7 +1424,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 				flyGoalPos = fPart.Position + Vector3.new(0, 2.5, 0)
 				flyLookAt = fPart.Position
 			else
-				local cPart = findChestTarget()
+				local cPart = getNearestChestPart()
 				flyGoalPos = cPart and (cPart.Position + Vector3.new(0, 1.5, 0)) or nil
 				flyLookAt = cPart and cPart.Position or nil
 			end
@@ -1464,7 +1433,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 			flyGoalPos = fPart and (fPart.Position + Vector3.new(0, 2.5, 0)) or nil
 			flyLookAt = fPart and fPart.Position or nil
 		elseif state.chestFarm then
-			local cPart = findChestTarget()
+			local cPart = getNearestChestPart()
 			flyGoalPos = cPart and (cPart.Position + Vector3.new(0, 1.5, 0)) or nil
 			flyLookAt = cPart and cPart.Position or nil
 		end
