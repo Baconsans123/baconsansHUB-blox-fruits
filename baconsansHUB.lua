@@ -50,23 +50,58 @@ local SEA_2_ISLANDS = {
 	{ name = "Dark Arena", pos = Vector3.new(3780, 15, -3460) },
 }
 
-local SEA_2_PLACE_IDS = {}
+local SEA_3_ISLANDS = {
+	{ name = "Port Town", pos = Vector3.new(-290, 45, 5500) },
+	{ name = "Hydra Island", pos = Vector3.new(5220, 605, 345) },
+	{ name = "Great Tree", pos = Vector3.new(2250, 26, -6450) },
+	{ name = "Floating Turtle", pos = Vector3.new(-13250, 332, -7750) },
+	{ name = "Castle on the Sea", pos = Vector3.new(-5080, 315, -3160) },
+	{ name = "Haunted Castle", pos = Vector3.new(-9515, 142, 5535) },
+	{ name = "Sea of Treats", pos = Vector3.new(-2050, 65, -12300) },
+	{ name = "Tiki Outpost", pos = Vector3.new(-16220, 10, 420) },
+}
+
+local SEA_PLACE_IDS = {}
 
 local function isMobileDevice()
 	return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 end
 
 local function detectSea()
-	if SEA_2_PLACE_IDS[game.PlaceId] then
+	if SEA_PLACE_IDS[game.PlaceId] then
+		return SEA_PLACE_IDS[game.PlaceId]
+	end
+
+	local attrSea = Workspace:GetAttribute("Sea")
+	if type(attrSea) == "number" and (attrSea == 1 or attrSea == 2 or attrSea == 3) then
+		return attrSea
+	end
+
+	if Workspace:FindFirstChild("ThirdSea") or Workspace:FindFirstChild("Sea3") or Workspace:FindFirstChild("TikiOutpost") or Workspace:FindFirstChild("PortTown") then
+		return 3
+	end
+	if Workspace:FindFirstChild("SecondSea") or Workspace:FindFirstChild("Sea2") or Workspace:FindFirstChild("Kingdom of Rose") then
 		return 2
 	end
-	if Workspace:GetAttribute("Sea") == 2 or Workspace:FindFirstChild("SecondSea") or Workspace:FindFirstChild("Sea2") then
-		return 2
-	end
+
 	local placeName = string.lower(game.Name)
+	if string.find(placeName, "sea 3") or string.find(placeName, "third sea") or string.find(placeName, "tiki") or string.find(placeName, "turtle") then
+		return 3
+	end
 	if string.find(placeName, "sea 2") or string.find(placeName, "second sea") or string.find(placeName, "rose") then
 		return 2
 	end
+
+	local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	if root then
+		local p = root.Position
+		if p.Z < -8800 or p.X < -8500 or p.Z > 4500 then
+			return 3
+		elseif p.Z < -2200 or (p.X < -1800 and p.Y > 70) then
+			return 2
+		end
+	end
+
 	return 1
 end
 
@@ -74,6 +109,7 @@ local state = {
 	autoFarmNpc = false,
 	chestFarm = false,
 	fruitTp = false,
+	flyToIsland = false,
 	killAura = false,
 	auraRadius = 110,
 	farmHeight = 11,
@@ -87,9 +123,11 @@ local state = {
 	fpsBoost = false,
 	minimized = false,
 	activeTab = "Farm",
-	seaMode = "Auto",
+	detectedSea = 1,
 	islandIdx = 1,
 }
+
+state.detectedSea = detectSea()
 
 local lockedTool = nil
 local lastEquippedSlot = 0
@@ -102,13 +140,17 @@ local currentChestTarget = nil
 local currentChestArriveTime = 0
 
 local function getActiveSeaNumber()
-	if state.seaMode == "Sea 1" then return 1 end
-	if state.seaMode == "Sea 2" then return 2 end
-	return detectSea()
+	return state.detectedSea or detectSea()
 end
 
 local function getCurrentIslands()
-	return (getActiveSeaNumber() == 2) and SEA_2_ISLANDS or SEA_1_ISLANDS
+	local s = getActiveSeaNumber()
+	if s == 3 then
+		return SEA_3_ISLANDS
+	elseif s == 2 then
+		return SEA_2_ISLANDS
+	end
+	return SEA_1_ISLANDS
 end
 
 local function getAnchor(inst)
@@ -168,6 +210,58 @@ local function isFruit(inst)
 		end
 	end
 	return false
+end
+
+local GENERIC_FRUIT_NAMES = {
+	["fruit"] = true,
+	["blox fruit"] = true,
+	["devil fruit"] = true,
+	["handle"] = true,
+	["model"] = true,
+	["part"] = true,
+	["meshpart"] = true,
+}
+
+local function isGenericName(str)
+	if type(str) ~= "string" then return true end
+	local clean = string.lower(string.gsub(str, "^%s*(.-)%s*$", "%1"))
+	if clean == "" or #clean < 2 then return true end
+	return GENERIC_FRUIT_NAMES[clean] == true
+end
+
+-- Пробует достать реальное название заспавненного фрукта из атрибутов, значений или вложенных деталей
+local function resolveFruitName(inst)
+	if not inst or not inst.Parent then return "Fruit" end
+
+	if not isGenericName(inst.Name) then
+		return inst.Name
+	end
+
+	for _, attrKey in ipairs({ "FruitName", "ItemName", "DisplayName", "Name", "Type" }) do
+		local val = inst:GetAttribute(attrKey)
+		if type(val) == "string" and not isGenericName(val) then
+			return val
+		end
+	end
+
+	for _, d in ipairs(inst:GetDescendants()) do
+		if d:IsA("StringValue") and not isGenericName(d.Value) then
+			local dName = string.lower(d.Name)
+			if string.find(dName, "fruit") or string.find(dName, "name") or string.find(dName, "item") or string.find(dName, "type") then
+				return d.Value
+			end
+		elseif not isGenericName(d.Name) and not d:IsA("Weld") and not d:IsA("WeldConstraint") and not d:IsA("Motor6D") and not d:IsA("Attachment") and not d:IsA("TouchTransmitter") then
+			if string.find(string.lower(d.Name), "fruit") then
+				return d.Name
+			end
+		end
+	end
+
+	if inst.Parent and inst.Parent ~= Workspace and not isGenericName(inst.Parent.Name) and string.find(string.lower(inst.Parent.Name), "fruit") then
+		return inst.Parent.Name
+	end
+
+	return inst.Name
 end
 
 local function isChestSpawned(inst)
@@ -267,7 +361,7 @@ local function clearAllEsp()
 	table.clear(espCache)
 end
 
-local function setEsp(inst, enabled, color, tag, maxDist)
+local function setEsp(inst, enabled, color, tag, maxDist, customName)
 	if not enabled or not running then
 		clearEsp(inst)
 		return
@@ -291,6 +385,8 @@ local function setEsp(inst, enabled, color, tag, maxDist)
 		distText = " [" .. tostring(d) .. "m]"
 	end
 
+	local displayName = customName or inst.Name
+
 	local entry = espCache[inst]
 	if not entry then
 		local hl = Instance.new("Highlight")
@@ -305,7 +401,7 @@ local function setEsp(inst, enabled, color, tag, maxDist)
 		local bb = Instance.new("BillboardGui")
 		bb.Name = HUB_NAME .. "_ESP_BB"
 		bb.AlwaysOnTop = true
-		bb.Size = UDim2.fromOffset(175, 22)
+		bb.Size = UDim2.fromOffset(185, 22)
 		bb.StudsOffset = Vector3.new(0, 2.5, 0)
 		bb.MaxDistance = limitDist
 		bb.Adornee = part
@@ -333,7 +429,7 @@ local function setEsp(inst, enabled, color, tag, maxDist)
 		entry.bb.Enabled = true
 	end
 	if entry.lbl then
-		entry.lbl.Text = tag .. " " .. inst.Name .. distText
+		entry.lbl.Text = tag .. " " .. displayName .. distText
 		entry.lbl.TextColor3 = color
 	end
 end
@@ -344,7 +440,7 @@ local function refreshEsp()
 		if not inst or not inst.Parent then
 			clearEsp(inst)
 		elseif isFruit(inst) then
-			setEsp(inst, state.espFruits, Color3.fromRGB(255, 220, 70), "[F]", state.espMaxDistance)
+			setEsp(inst, state.espFruits, Color3.fromRGB(255, 220, 70), "[F]", state.espMaxDistance, resolveFruitName(inst))
 		elseif isChestSpawned(inst) then
 			setEsp(inst, state.espChests, Color3.fromRGB(85, 255, 140), "[C]", state.espMaxDistance)
 		elseif Players:GetPlayerFromCharacter(inst) then
@@ -357,7 +453,7 @@ local function refreshEsp()
 	if state.espFruits then
 		for _, obj in ipairs(fruitList) do
 			if obj and obj.Parent and isFruit(obj) then
-				setEsp(obj, true, Color3.fromRGB(255, 220, 70), "[F]", state.espMaxDistance)
+				setEsp(obj, true, Color3.fromRGB(255, 220, 70), "[F]", state.espMaxDistance, resolveFruitName(obj))
 			end
 		end
 	end
@@ -763,11 +859,6 @@ end
 local flyGoalPos = nil
 local flyLookAt = nil
 
-local function flyToward(goal, lookTarget)
-	flyGoalPos = goal
-	flyLookAt = lookTarget or goal
-end
-
 local function applyFpsBoost(enable)
 	pcall(function()
 		Lighting.GlobalShadows = not enable
@@ -788,6 +879,7 @@ local function destroyHub()
 	state.autoFarmNpc = false
 	state.chestFarm = false
 	state.fruitTp = false
+	state.flyToIsland = false
 	state.killAura = false
 	lockedTool = nil
 	lastEquippedSlot = 0
@@ -1091,6 +1183,7 @@ addBtn(farmPage, "NPC Farm: OFF", Color3.fromRGB(130, 48, 48), 1, function(b)
 	state.autoFarmNpc = not state.autoFarmNpc
 	if state.autoFarmNpc then
 		state.chestFarm = false
+		state.flyToIsland = false
 		currentChestTarget = nil
 		scanWorldChunked()
 	else
@@ -1104,12 +1197,15 @@ addBtn(farmPage, "Chest Farm: OFF", Color3.fromRGB(130, 48, 48), 2, function(b)
 	state.chestFarm = not state.chestFarm
 	if state.chestFarm then
 		state.autoFarmNpc = false
+		state.flyToIsland = false
 		currentChestTarget = nil
 		currentChestArriveTime = 0
 		scanWorldChunked()
 	else
 		currentChestTarget = nil
-		flyGoalPos = nil
+		if not state.fruitTp then
+			flyGoalPos = nil
+		end
 	end
 	b.Text = state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF"
 	b.BackgroundColor3 = state.chestFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
@@ -1175,55 +1271,129 @@ end)
 
 local tpPage = pages["Teleport"]
 
-local SEA_MODES = { "Auto", "Sea 1", "Sea 2" }
-local seaModeIdx = 1
+local seaButtons = {}
+local islandListFrame = nil
+local islandItemButtons = {}
+local flyIslandBtn = nil
 
-local islandBtn
-local function refreshSeaLabels()
+local function refreshSeaAndIslandUI(autoDetect)
+	if autoDetect then
+		state.detectedSea = detectSea()
+	end
+	local curSea = getActiveSeaNumber()
 	local islands = getCurrentIslands()
 	if state.islandIdx > #islands then
 		state.islandIdx = 1
 	end
-	titleLbl.Text = "≡ " .. HUB_NAME .. " (SEA " .. tostring(getActiveSeaNumber()) .. ")"
-	if islandBtn then
-		islandBtn.Text = "Island: " .. islands[state.islandIdx].name
+
+	titleLbl.Text = "≡ " .. HUB_NAME .. " (SEA " .. tostring(curSea) .. ")"
+
+	for sNum, btn in pairs(seaButtons) do
+		local active = (sNum == curSea)
+		btn.Text = (active and "• Sea " or "Sea ") .. tostring(sNum)
+		btn.BackgroundColor3 = active and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(48, 54, 72)
+	end
+
+	if islandListFrame then
+		for _, child in ipairs(islandListFrame:GetChildren()) do
+			if child:IsA("TextButton") then
+				child:Destroy()
+			end
+		end
+		table.clear(islandItemButtons)
+
+		for idx, isl in ipairs(islands) do
+			local selected = (idx == state.islandIdx)
+			local itemBtn = Instance.new("TextButton")
+			itemBtn.Name = "Island_" .. tostring(idx)
+			itemBtn.Size = UDim2.new(1, 0, 0, mobile and 26 or 24)
+			itemBtn.BackgroundColor3 = selected and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(36, 40, 52)
+			itemBtn.TextColor3 = Color3.new(1, 1, 1)
+			itemBtn.Font = Enum.Font.GothamBold
+			itemBtn.TextSize = mobile and 10 or 11
+			itemBtn.TextXAlignment = Enum.TextXAlignment.Left
+			itemBtn.Text = (selected and "▶ " or "  ") .. tostring(idx) .. ". " .. isl.name
+			itemBtn.BorderSizePixel = 0
+			itemBtn.Parent = islandListFrame
+			Instance.new("UICorner", itemBtn).CornerRadius = UDim.new(0, 5)
+			islandItemButtons[idx] = itemBtn
+
+			table.insert(connections, itemBtn.MouseButton1Click:Connect(function()
+				state.islandIdx = idx
+				for i2, b2 in ipairs(islandItemButtons) do
+					local sel2 = (i2 == state.islandIdx)
+					b2.BackgroundColor3 = sel2 and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(36, 40, 52)
+					b2.Text = (sel2 and "▶ " or "  ") .. tostring(i2) .. ". " .. islands[i2].name
+				end
+			end))
+		end
 	end
 end
 
 addBtn(tpPage, "FruitTP: OFF", Color3.fromRGB(130, 48, 48), 1, function(b)
 	state.fruitTp = not state.fruitTp
-	if not state.fruitTp then
-		flyGoalPos = nil
-	else
+	if state.fruitTp then
 		state.autoFarmNpc = false
-		state.chestFarm = false
-		currentChestTarget = nil
+		state.flyToIsland = false
+		if flyIslandBtn then
+			flyIslandBtn.Text = "Fly To Island: OFF"
+			flyIslandBtn.BackgroundColor3 = Color3.fromRGB(130, 48, 48)
+		end
 		scanWorldChunked()
+	else
+		if not state.chestFarm then
+			flyGoalPos = nil
+		end
 	end
 	b.Text = state.fruitTp and "FruitTP: ON" or "FruitTP: OFF"
 	b.BackgroundColor3 = state.fruitTp and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
 end)
 
-addBtn(tpPage, "Sea: Auto", Color3.fromRGB(65, 72, 95), 2, function(b)
-	seaModeIdx = (seaModeIdx % #SEA_MODES) + 1
-	state.seaMode = SEA_MODES[seaModeIdx]
-	b.Text = "Sea: " .. state.seaMode
-	refreshSeaLabels()
-end)
+for sNum = 1, 3 do
+	seaButtons[sNum] = addBtn(tpPage, "Sea " .. tostring(sNum), Color3.fromRGB(48, 54, 72), 1 + sNum, function()
+		state.detectedSea = sNum
+		state.islandIdx = 1
+		refreshSeaAndIslandUI(false)
+	end)
+end
 
-islandBtn = addBtn(tpPage, "Island: " .. getCurrentIslands()[state.islandIdx].name, Color3.fromRGB(55, 62, 82), 3, function(b)
-	local islands = getCurrentIslands()
-	state.islandIdx = (state.islandIdx % #islands) + 1
-	b.Text = "Island: " .. islands[state.islandIdx].name
-end)
-
-addBtn(tpPage, "Fly To Island", Color3.fromRGB(45, 110, 145), 4, function()
-	local islands = getCurrentIslands()
-	local targetIsland = islands[state.islandIdx]
-	if targetIsland then
-		flyToward(targetIsland.pos, targetIsland.pos + Vector3.new(0, 0, -10))
+flyIslandBtn = addBtn(tpPage, "Fly To Island: OFF", Color3.fromRGB(130, 48, 48), 5, function(b)
+	state.flyToIsland = not state.flyToIsland
+	if state.flyToIsland then
+		state.autoFarmNpc = false
+		state.chestFarm = false
+		state.fruitTp = false
+		currentChestTarget = nil
+	else
+		flyGoalPos = nil
 	end
+	b.Text = state.flyToIsland and "Fly To Island: ON" or "Fly To Island: OFF"
+	b.BackgroundColor3 = state.flyToIsland and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
 end)
+
+islandListFrame = Instance.new("ScrollingFrame")
+islandListFrame.Name = "IslandList"
+islandListFrame.Size = UDim2.new(1, 0, 0, mobile and 96 or 108)
+islandListFrame.BackgroundColor3 = Color3.fromRGB(26, 29, 38)
+islandListFrame.BorderSizePixel = 0
+islandListFrame.ScrollBarThickness = mobile and 6 or 4
+islandListFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+islandListFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+islandListFrame.LayoutOrder = 6
+islandListFrame.Parent = tpPage
+Instance.new("UICorner", islandListFrame).CornerRadius = UDim.new(0, 6)
+
+local islandListLayout = Instance.new("UIListLayout")
+islandListLayout.FillDirection = Enum.FillDirection.Vertical
+islandListLayout.Padding = UDim.new(0, 3)
+islandListLayout.Parent = islandListFrame
+
+local islandPad = Instance.new("UIPadding")
+islandPad.PaddingTop = UDim.new(0, 4)
+islandPad.PaddingBottom = UDim.new(0, 4)
+islandPad.PaddingLeft = UDim.new(0, 4)
+islandPad.PaddingRight = UDim.new(0, 4)
+islandPad.Parent = islandListFrame
 
 local setPage = pages["Settings"]
 
@@ -1270,13 +1440,14 @@ table.insert(connections, player.CharacterAdded:Connect(function()
 	if running then
 		task.defer(function()
 			if not running then return end
+			refreshSeaAndIslandUI(true)
 			equipSelectedOnce(true)
 			scanWorldChunked()
 		end)
 	end
 end))
 
-refreshSeaLabels()
+refreshSeaAndIslandUI(true)
 scanWorldChunked()
 
 table.insert(connections, Workspace.ChildRemoved:Connect(function(obj)
@@ -1309,13 +1480,19 @@ task.spawn(function()
 	while running and localGuiRef and localGuiRef.Parent do
 		task.wait(8.0)
 		if not running or not localGuiRef or not localGuiRef.Parent then break end
+		local autoSea = detectSea()
+		if autoSea ~= state.detectedSea then
+			state.detectedSea = autoSea
+			state.islandIdx = 1
+			refreshSeaAndIslandUI(false)
+		end
 		scanWorldChunked()
 	end
 end)
 
 table.insert(connections, RunService.Stepped:Connect(function()
 	if not running then return end
-	if not (state.autoFarmNpc or state.chestFarm or state.fruitTp or flyGoalPos ~= nil) then
+	if not (state.autoFarmNpc or state.chestFarm or state.fruitTp or state.flyToIsland or flyGoalPos ~= nil) then
 		return
 	end
 	local char = player.Character
@@ -1339,7 +1516,23 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 	local now = os.clock()
 	if now - lastTargetPick >= 0.14 then
 		lastTargetPick = now
-		if state.fruitTp then
+
+		if state.flyToIsland then
+			local islands = getCurrentIslands()
+			local isl = islands[state.islandIdx]
+			flyGoalPos = isl and isl.pos or nil
+			flyLookAt = isl and (isl.pos + Vector3.new(0, 0, -10)) or nil
+		elseif state.fruitTp and state.chestFarm then
+			local fPart = findFruitTarget()
+			if fPart then
+				flyGoalPos = fPart.Position + Vector3.new(0, 2.5, 0)
+				flyLookAt = fPart.Position
+			else
+				local cPart = findChestTarget()
+				flyGoalPos = cPart and (cPart.Position + Vector3.new(0, 2.0, 0)) or nil
+				flyLookAt = cPart and cPart.Position or nil
+			end
+		elseif state.fruitTp then
 			local fPart = findFruitTarget()
 			flyGoalPos = fPart and (fPart.Position + Vector3.new(0, 2.5, 0)) or nil
 			flyLookAt = fPart and fPart.Position or nil
@@ -1365,7 +1558,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 			root.CFrame = CFrame.lookAt(root.Position + delta.Unit * step, flyLookAt or flyGoalPos)
 		else
 			root.CFrame = CFrame.lookAt(flyGoalPos, flyLookAt or flyGoalPos)
-			if not (state.autoFarmNpc or state.fruitTp or state.chestFarm) then
+			if not (state.autoFarmNpc or state.fruitTp or state.chestFarm or state.flyToIsland) then
 				flyGoalPos = nil
 			end
 		end
