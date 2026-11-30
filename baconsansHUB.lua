@@ -129,14 +129,25 @@ local function detectSea()
 end
 
 local WEAPON_MODES = { "Auto", "Melee", "Sword", "Fruit", "Gun" }
+local ATTACK_SPEED_PRESETS = {
+	{ name = "Fast", cd = 0.08 },
+	{ name = "Turbo", cd = 0.04 },
+	{ name = "Normal", cd = 0.16 },
+}
+
+local CHEST_COLLECT_RADIUS = 14
+local CHEST_APPROACH_OFFSET = Vector3.new(0, 3.2, 0)
+local ISLAND_CHEST_RADIUS = 950
 
 local state = {
 	espFruits = true,
 	fruitTp = false,
 	chestFarm = false,
+	chestIslandHop = true,
 	npcFarm = false,
 	autoAttack = true,
-	attackCooldown = 0.25,
+	attackCooldown = 0.08,
+	attackSpeedMode = "Fast",
 	npcFilter = "",
 	weaponMode = "Auto",
 	flyToIsland = false,
@@ -150,8 +161,8 @@ local state = {
 }
 
 local PERSISTED_KEYS = {
-	"espFruits", "fruitTp", "chestFarm", "npcFarm",
-	"autoAttack", "attackCooldown", "npcFilter", "weaponMode",
+	"espFruits", "fruitTp", "chestFarm", "chestIslandHop", "npcFarm",
+	"autoAttack", "attackCooldown", "attackSpeedMode", "npcFilter", "weaponMode",
 	"flyToIsland", "flySpeed", "espMaxDistance", "fpsBoost",
 	"minimized", "activeTab", "islandIdx"
 }
@@ -261,6 +272,7 @@ local chestList = {}
 local chestCooldowns = {}
 local activeChestInst = nil
 local activeChestClaimedAt = 0
+local islandHopIdx = nil
 
 local function getActiveSeaNumber()
 	return state.detectedSea or detectSea()
@@ -274,6 +286,20 @@ local function getCurrentIslands()
 		return SEA_2_ISLANDS
 	end
 	return SEA_1_ISLANDS
+end
+
+local function findClosestIslandIndex(pos, islands)
+	if not pos or not islands or #islands == 0 then return 1 end
+	local bestIdx = 1
+	local bestDist = math.huge
+	for i, isl in ipairs(islands) do
+		local d = (isl.pos - pos).Magnitude
+		if d < bestDist then
+			bestDist = d
+			bestIdx = i
+		end
+	end
+	return bestIdx
 end
 
 local function getAnchor(inst)
@@ -349,7 +375,7 @@ local function triggerChestCollect(chestInst, root)
 				else
 					pcall(function()
 						d:InputHoldBegin()
-						task.delay(0.05, function()
+						task.delay(0.03, function()
 							pcall(function()
 								d:InputHoldEnd()
 							end)
@@ -358,7 +384,7 @@ local function triggerChestCollect(chestInst, root)
 				end
 			elseif d:IsA("BasePart") and type(firetouchinterest) == "function" then
 				pcall(firetouchinterest, root, d, 0)
-				task.delay(0.03, function()
+				task.delay(0.02, function()
 					pcall(firetouchinterest, root, d, 1)
 				end)
 			end
@@ -368,7 +394,7 @@ local function triggerChestCollect(chestInst, root)
 	local anchor = getAnchor(chestInst)
 	if anchor and anchor:IsA("BasePart") and type(firetouchinterest) == "function" then
 		pcall(firetouchinterest, root, anchor, 0)
-		task.delay(0.03, function()
+		task.delay(0.02, function()
 			pcall(firetouchinterest, root, anchor, 1)
 		end)
 	end
@@ -377,14 +403,14 @@ end
 local function findNearestChest(now)
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
-	if not root then return nil, nil end
+	if not root then return nil, nil, nil end
 
 	if activeChestInst then
 		local valid = isChest(activeChestInst) and not isChestOnCooldown(activeChestInst, now) and (now - activeChestClaimedAt < 10)
 		if valid then
 			local p = getAnchor(activeChestInst)
 			if p then
-				return activeChestInst, p
+				return activeChestInst, p, nil
 			end
 		end
 		activeChestInst = nil
@@ -415,9 +441,41 @@ local function findNearestChest(now)
 	if bestInst and bestPart then
 		activeChestInst = bestInst
 		activeChestClaimedAt = now
+		return bestInst, bestPart, nil
 	end
 
-	return bestInst, bestPart
+	if not state.chestIslandHop then
+		return nil, nil, nil
+	end
+
+	local islands = getCurrentIslands()
+	if #islands == 0 then
+		return nil, nil, nil
+	end
+
+	if not islandHopIdx or islandHopIdx < 1 or islandHopIdx > #islands then
+		islandHopIdx = findClosestIslandIndex(root.Position, islands)
+	end
+
+	local curIsl = islands[islandHopIdx]
+	local hasChestOnCurrentIsland = false
+	for _, obj in ipairs(chestList) do
+		if isChest(obj) and not isChestOnCooldown(obj, now) then
+			local p = getAnchor(obj)
+			if p and curIsl and (p.Position - curIsl.pos).Magnitude <= ISLAND_CHEST_RADIUS then
+				hasChestOnCurrentIsland = true
+				break
+			end
+		end
+	end
+
+	if not hasChestOnCurrentIsland then
+		islandHopIdx = (islandHopIdx % #islands) + 1
+		state.islandIdx = islandHopIdx
+	end
+
+	local nextIsl = islands[islandHopIdx]
+	return nil, nil, nextIsl
 end
 
 local function isFruit(inst)
@@ -591,6 +649,11 @@ local function pickToolForMode(char, backpack)
 	return tools[1]
 end
 
+local vimService = nil
+pcall(function()
+	vimService = game:GetService("VirtualInputManager")
+end)
+
 local function attackNPC(npc)
 	if not state.autoAttack or not npc then return end
 	local char = player.Character
@@ -612,17 +675,14 @@ local function attackNPC(npc)
 		end)
 	end
 
-	if not mobile then
+	if not mobile and vimService and type(vimService.SendMouseButtonEvent) == "function" then
 		pcall(function()
-			local vim = game:GetService("VirtualInputManager")
-			if vim and type(vim.SendMouseButtonEvent) == "function" then
-				vim:SendMouseButtonEvent(0, 0, 0, true, game, 0)
-				task.delay(0.025, function()
-					pcall(function()
-						vim:SendMouseButtonEvent(0, 0, 0, false, game, 0)
-					end)
+			vimService:SendMouseButtonEvent(0, 0, 0, true, game, 0)
+			task.delay(0.015, function()
+				pcall(function()
+					vimService:SendMouseButtonEvent(0, 0, 0, false, game, 0)
 				end)
-			end
+			end)
 		end)
 	end
 end
@@ -893,6 +953,7 @@ local function destroyHub()
 	flyLookAt = nil
 	targetNpcModel = nil
 	activeChestInst = nil
+	islandHopIdx = nil
 
 	for _, conn in ipairs(connections) do
 		pcall(function()
@@ -1239,6 +1300,7 @@ npcFarmBtn = addBtn(farmPage, state.npcFarm and "AUTO FARM: ON" or "AUTO FARM: O
 		state.flyToIsland = false
 		targetNpcModel = nil
 		activeChestInst = nil
+		islandHopIdx = nil
 	else
 		targetNpcModel = nil
 		if not (state.chestFarm or state.fruitTp or state.flyToIsland) then
@@ -1257,11 +1319,13 @@ chestFarmBtn = addBtn(farmPage, state.chestFarm and "Chest Farm: ON" or "Chest F
 		state.flyToIsland = false
 		targetNpcModel = nil
 		activeChestInst = nil
+		islandHopIdx = nil
 		if #chestList == 0 then
 			scanWorldChunked()
 		end
 	else
 		activeChestInst = nil
+		islandHopIdx = nil
 		if not (state.npcFarm or state.fruitTp or state.flyToIsland) then
 			flyGoalPos = nil
 		end
@@ -1270,14 +1334,37 @@ chestFarmBtn = addBtn(farmPage, state.chestFarm and "Chest Farm: ON" or "Chest F
 	saveState()
 end)
 
-addBtn(farmPage, state.autoAttack and "Auto Attack: ON" or "Auto Attack: OFF", state.autoAttack and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 3, function(b)
+addBtn(farmPage, state.chestIslandHop and "Island Hop: ON" or "Island Hop: OFF", state.chestIslandHop and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 3, function(b)
+	state.chestIslandHop = not state.chestIslandHop
+	islandHopIdx = nil
+	b.Text = state.chestIslandHop and "Island Hop: ON" or "Island Hop: OFF"
+	b.BackgroundColor3 = state.chestIslandHop and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
+	saveState()
+end)
+
+addBtn(farmPage, state.autoAttack and "Auto Attack: ON" or "Auto Attack: OFF", state.autoAttack and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 4, function(b)
 	state.autoAttack = not state.autoAttack
 	b.Text = state.autoAttack and "Auto Attack: ON" or "Auto Attack: OFF"
 	b.BackgroundColor3 = state.autoAttack and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
 	saveState()
 end)
 
-addBtn(farmPage, "Weapon: " .. tostring(state.weaponMode), Color3.fromRGB(48, 65, 95), 4, function(b)
+addBtn(farmPage, "Speed: " .. tostring(state.attackSpeedMode), Color3.fromRGB(85, 62, 135), 5, function(b)
+	local idx = 1
+	for i, preset in ipairs(ATTACK_SPEED_PRESETS) do
+		if preset.name == state.attackSpeedMode then
+			idx = i
+			break
+		end
+	end
+	local nextPreset = ATTACK_SPEED_PRESETS[(idx % #ATTACK_SPEED_PRESETS) + 1]
+	state.attackSpeedMode = nextPreset.name
+	state.attackCooldown = nextPreset.cd
+	b.Text = "Speed: " .. nextPreset.name
+	saveState()
+end)
+
+addBtn(farmPage, "Weapon: " .. tostring(state.weaponMode), Color3.fromRGB(48, 65, 95), 6, function(b)
 	local idx = 1
 	for i, m in ipairs(WEAPON_MODES) do
 		if m == state.weaponMode then
@@ -1302,7 +1389,7 @@ filterBox.TextSize = 11
 filterBox.Text = state.npcFilter or ""
 filterBox.ClearTextOnFocus = false
 filterBox.BorderSizePixel = 0
-filterBox.LayoutOrder = 5
+filterBox.LayoutOrder = 7
 filterBox.Parent = farmPage
 Instance.new("UICorner", filterBox).CornerRadius = UDim.new(0, 6)
 
@@ -1332,6 +1419,7 @@ fruitTpBtn = addBtn(fruitsPage, state.fruitTp and "FruitTP: ON" or "FruitTP: OFF
 		state.flyToIsland = false
 		targetNpcModel = nil
 		activeChestInst = nil
+		islandHopIdx = nil
 	elseif not (state.chestFarm or state.npcFarm or state.flyToIsland) then
 		flyGoalPos = nil
 	end
@@ -1388,6 +1476,7 @@ local function refreshSeaAndIslandUI(autoDetect)
 
 			table.insert(connections, itemBtn.MouseButton1Click:Connect(function()
 				state.islandIdx = idx
+				islandHopIdx = idx
 				for i2, b2 in ipairs(islandItemButtons) do
 					local sel2 = (i2 == state.islandIdx)
 					b2.BackgroundColor3 = sel2 and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(36, 40, 52)
@@ -1403,6 +1492,7 @@ for sNum = 1, 3 do
 	seaButtons[sNum] = addBtn(tpPage, "Sea " .. tostring(sNum), Color3.fromRGB(48, 54, 72), sNum, function()
 		state.detectedSea = sNum
 		state.islandIdx = 1
+		islandHopIdx = 1
 		refreshSeaAndIslandUI(false)
 		saveState()
 	end)
@@ -1416,6 +1506,7 @@ flyIslandBtn = addBtn(tpPage, state.flyToIsland and "Fly To Island: ON" or "Fly 
 		state.fruitTp = false
 		targetNpcModel = nil
 		activeChestInst = nil
+		islandHopIdx = nil
 	elseif not (state.chestFarm or state.npcFarm or state.fruitTp) then
 		flyGoalPos = nil
 	end
@@ -1612,7 +1703,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 	local activeNpcHrp = nil
 	local activeChestPart = nil
 
-	if now - lastTargetPick >= 0.12 then
+	if now - lastTargetPick >= 0.08 then
 		lastTargetPick = now
 
 		if state.flyToIsland then
@@ -1625,11 +1716,14 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 			flyGoalPos = fPart and (fPart.Position + Vector3.new(0, 2.5, 0)) or nil
 			flyLookAt = fPart and fPart.Position or nil
 		elseif state.chestFarm then
-			local cInst, cPart = findNearestChest(now)
+			local cInst, cPart, nextIsl = findNearestChest(now)
 			if cInst and cPart then
 				activeChestPart = cPart
-				flyGoalPos = cPart.Position + Vector3.new(0, 2.5, 0)
+				flyGoalPos = cPart.Position + CHEST_APPROACH_OFFSET
 				flyLookAt = cPart.Position
+			elseif nextIsl then
+				flyGoalPos = nextIsl.pos + Vector3.new(0, 12, 0)
+				flyLookAt = nextIsl.pos
 			else
 				flyGoalPos = nil
 				flyLookAt = nil
@@ -1675,7 +1769,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 		if isChest(activeChestInst) and not isChestOnCooldown(activeChestInst, now) then
 			activeChestPart = getAnchor(activeChestInst)
 			if activeChestPart then
-				flyGoalPos = activeChestPart.Position + Vector3.new(0, 2.5, 0)
+				flyGoalPos = activeChestPart.Position + CHEST_APPROACH_OFFSET
 				flyLookAt = activeChestPart.Position
 			end
 		end
@@ -1684,7 +1778,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 	if flyGoalPos then
 		local delta = flyGoalPos - root.Position
 		root.AssemblyLinearVelocity = Vector3.zero
-		if delta.Magnitude > 3.5 then
+		if delta.Magnitude > 5 then
 			local step = math.min(delta.Magnitude, state.flySpeed * dt)
 			root.CFrame = CFrame.lookAt(root.Position + delta.Unit * step, flyLookAt or flyGoalPos)
 		else
@@ -1694,7 +1788,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 			end
 		end
 
-		if state.chestFarm and activeChestInst and activeChestPart and (activeChestPart.Position - root.Position).Magnitude <= 6 then
+		if state.chestFarm and activeChestInst and activeChestPart and (activeChestPart.Position - root.Position).Magnitude <= CHEST_COLLECT_RADIUS then
 			triggerChestCollect(activeChestInst, root)
 			markChestProcessed(activeChestInst, now, 12)
 			flyGoalPos = nil
