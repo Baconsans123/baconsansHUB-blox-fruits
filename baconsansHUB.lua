@@ -76,7 +76,7 @@ local state = {
 	chestFarm = false,
 	fruitTp = false,
 	killAura = false,
-	auraRadius = 45,
+	auraRadius = 60,
 	targetMode = "Nearest",
 	selectedSlot = 1,
 	flySpeed = 180,
@@ -141,18 +141,23 @@ local function isFruit(inst)
 	return false
 end
 
+-- Строгая проверка именно сундуков без случайных пропов, дверей и кнопок
 local function isChestSpawned(inst)
-	if not inst or not inst.Parent then return false end
+	if not inst or not inst.Parent or inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
 	if not (inst:IsA("Model") or inst:IsA("BasePart")) then return false end
-	if inst:IsA("BasePart") and (inst.Size.X > 18 or inst.Size.Y > 18 or inst.Size.Z > 18) then return false end
+	if inst:FindFirstChildOfClass("Humanoid") then return false end
+	if inst:IsA("BasePart") and (inst.Size.X > 14 or inst.Size.Y > 14 or inst.Size.Z > 14) then return false end
 
 	local n = string.lower(inst.Name)
-	local looksLikeChest = string.find(n, "chest") ~= nil
-		or (inst.Parent and string.lower(inst.Parent.Name) == "chests")
-		or inst:FindFirstChildOfClass("ProximityPrompt", true) ~= nil
-		or inst:FindFirstChildOfClass("ClickDetector", true) ~= nil
+	if string.find(n, "door") or string.find(n, "gate") or string.find(n, "button") or string.find(n, "fruit") then
+		return false
+	end
 
-	if not looksLikeChest then return false end
+	local inChestsFolder = inst.Parent and string.lower(inst.Parent.Name) == "chests"
+	local hasChestWord = string.find(n, "chest") ~= nil
+	if not (inChestsFolder or hasChestWord) then
+		return false
+	end
 
 	if inst:GetAttribute("Opened") == true or inst:GetAttribute("Collected") == true or inst:GetAttribute("Spawned") == false then
 		return false
@@ -170,6 +175,7 @@ local function isChestSpawned(inst)
 	return true
 end
 
+-- Строго чужие враждебные мобы/NPC; себя и игроков никогда не трогаем
 local function isHostileMob(model, char)
 	if not model or model == char or model == player.Character then return false end
 	if model:IsDescendantOf(char) or char:IsDescendantOf(model) then return false end
@@ -274,14 +280,14 @@ local function refreshEsp()
 
 	if state.espFruits then
 		for _, obj in ipairs(fruitList) do
-			if obj and obj.Parent then
+			if obj and obj.Parent and isFruit(obj) then
 				setEsp(obj, true, Color3.fromRGB(255, 220, 70), "[F]")
 			end
 		end
 	end
 	if state.espChests then
 		for _, obj in ipairs(chestList) do
-			if obj and obj.Parent then
+			if obj and obj.Parent and isChestSpawned(obj) then
 				setEsp(obj, true, Color3.fromRGB(85, 255, 140), "[C]")
 			end
 		end
@@ -342,14 +348,38 @@ local function scanWorldChunked()
 	end)
 end
 
+local STYLE_KEYWORDS = {
+	"combat", "style", "melee", "fight", "step", "electro", "kung fu",
+	"dragon", "superhuman", "karate", "claw", "talon", "godhuman", "sanguine", "fist", "punch"
+}
+
+local FRUIT_KEYWORDS = { "fruit", "blox", "devil", "magma", "light", "buddha", "dough", "leopard", "venom", "ice", "flame", "quake" }
+local SWORD_KEYWORDS = { "sword", "katana", "blade", "cutlass", "sabre", "saber", "trident", "bisento", "anchor", "yami", "ttk" }
+
+local function hasKeyword(text, list)
+	for _, kw in ipairs(list) do
+		if string.find(text, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
 local function isSlotMatch(tool, slot)
 	local n = string.lower(tool.Name)
 	if slot == 1 then
-		return string.find(n, "combat") ~= nil or string.find(n, "style") ~= nil or string.find(n, "melee") ~= nil or string.find(n, "fight") ~= nil
+		if hasKeyword(n, STYLE_KEYWORDS) then
+			return true
+		end
+		-- Если это не фрукт и не меч, в слоте стиля боя считаем подходящим кандидатом
+		if not hasKeyword(n, FRUIT_KEYWORDS) and not hasKeyword(n, SWORD_KEYWORDS) then
+			return true
+		end
+		return false
 	elseif slot == 2 then
-		return string.find(n, "fruit") ~= nil or string.find(n, "blox") ~= nil or string.find(n, "devil") ~= nil
+		return hasKeyword(n, FRUIT_KEYWORDS)
 	elseif slot == 3 then
-		return string.find(n, "sword") ~= nil or string.find(n, "katana") ~= nil or string.find(n, "blade") ~= nil or string.find(n, "cutlass") ~= nil
+		return hasKeyword(n, SWORD_KEYWORDS)
 	end
 	return false
 end
@@ -376,10 +406,29 @@ local function findSelectedTool()
 		end
 	end
 
+	-- Сначала строгий поиск по ключевым словам стиля / фрукта / меча
 	for _, t in ipairs(ordered) do
-		if isSlotMatch(t, state.selectedSlot) then
+		local n = string.lower(t.Name)
+		if state.selectedSlot == 1 and hasKeyword(n, STYLE_KEYWORDS) then
 			lockedTool = t
 			return t
+		elseif state.selectedSlot == 2 and hasKeyword(n, FRUIT_KEYWORDS) then
+			lockedTool = t
+			return t
+		elseif state.selectedSlot == 3 and hasKeyword(n, SWORD_KEYWORDS) then
+			lockedTool = t
+			return t
+		end
+	end
+
+	-- Запасной вариант: для стиля боя — любой инструмент, который не фрукт и не меч
+	if state.selectedSlot == 1 then
+		for _, t in ipairs(ordered) do
+			local n = string.lower(t.Name)
+			if not hasKeyword(n, FRUIT_KEYWORDS) and not hasKeyword(n, SWORD_KEYWORDS) then
+				lockedTool = t
+				return t
+			end
 		end
 	end
 
@@ -390,15 +439,16 @@ end
 
 local function equipSelectedOnce(force)
 	if not running then return end
-	if not force and lastEquippedSlot == state.selectedSlot and lockedTool and lockedTool.Parent == player.Character then
-		return
-	end
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (char and hum and hum.Health > 0) then return end
 
 	local tool = findSelectedTool()
 	if not tool then return end
+
+	if not force and lastEquippedSlot == state.selectedSlot and tool.Parent == char then
+		return
+	end
 
 	lastEquippedSlot = state.selectedSlot
 	if tool.Parent ~= char then
@@ -418,8 +468,8 @@ local function getAttackRemotes()
 		for _, rem in ipairs(ReplicatedStorage:GetDescendants()) do
 			if rem:IsA("RemoteEvent") then
 				local rn = string.lower(rem.Name)
-				if (string.find(rn, "attack") or string.find(rn, "combat") or string.find(rn, "punch") or string.find(rn, "swing"))
-					and not string.find(rn, "takedamage") and not string.find(rn, "hurt") then
+				if (string.find(rn, "attack") or string.find(rn, "combat") or string.find(rn, "punch") or string.find(rn, "swing") or string.find(rn, "skill"))
+					and not string.find(rn, "takedamage") and not string.find(rn, "hurt") and not string.find(rn, "health") then
 					table.insert(attackRemotes, rem)
 				end
 			end
@@ -450,7 +500,7 @@ local function stepKillAura()
 		else
 			local dist = (mPos - root.Position).Magnitude
 			if dist <= state.auraRadius then
-				table.insert(targetsInRadius, { model = mob, pos = mPos })
+				table.insert(targetsInRadius, { model = mob, pos = mPos, dist = dist })
 			end
 		end
 	end
@@ -460,7 +510,7 @@ local function stepKillAura()
 	equipSelectedOnce(false)
 
 	local now = os.clock()
-	if now - lastAuraSwing >= 0.25 then
+	if now - lastAuraSwing >= 0.2 then
 		lastAuraSwing = now
 		local equipped = char:FindFirstChildOfClass("Tool")
 		if equipped then
@@ -468,11 +518,16 @@ local function stepKillAura()
 				equipped:Activate()
 			end)
 		end
-		for _, rem in ipairs(getAttackRemotes()) do
-			for _, entry in ipairs(targetsInRadius) do
-				if entry.model ~= char and not entry.model:IsDescendantOf(char) then
+
+		local remotes = getAttackRemotes()
+		for _, entry in ipairs(targetsInRadius) do
+			if entry.model ~= char and not entry.model:IsDescendantOf(char) then
+				for _, rem in ipairs(remotes) do
 					pcall(function()
 						rem:FireServer(entry.model, entry.pos)
+					end)
+					pcall(function()
+						rem:FireServer(entry.pos)
 					end)
 				end
 			end
@@ -721,33 +776,51 @@ closeBtn.BorderSizePixel = 0
 closeBtn.Parent = topBar
 Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 5)
 
+-- Плавный драг без рывков и поворотов меню на телефоне
 local dragging = false
-local dragStart = Vector2.zero
-local startPos = UDim2.new()
+local dragInputObj = nil
+local dragStartPos = Vector2.zero
+local frameStartPos = UDim2.new()
 
 table.insert(connections, topBar.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging = true
-		dragStart = input.Position
-		startPos = mainFrame.Position
+		dragInputObj = input
+		dragStartPos = Vector2.new(input.Position.X, input.Position.Y)
+		frameStartPos = mainFrame.Position
+	end
+end))
+
+table.insert(connections, topBar.InputChanged:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+		if dragging and not dragInputObj then
+			dragInputObj = input
+		end
 	end
 end))
 
 table.insert(connections, UserInputService.InputChanged:Connect(function(input)
-	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		local delta = input.Position - dragStart
-		mainFrame.Position = UDim2.new(
-			startPos.X.Scale,
-			startPos.X.Offset + delta.X,
-			startPos.Y.Scale,
-			startPos.Y.Offset + delta.Y
-		)
+	if not dragging then return end
+	if input ~= dragInputObj and input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
 	end
+	local cur = Vector2.new(input.Position.X, input.Position.Y)
+	local delta = cur - dragStartPos
+	if delta.Magnitude > 600 then return end
+	mainFrame.Rotation = 0
+	mainFrame.Position = UDim2.new(
+		frameStartPos.X.Scale,
+		frameStartPos.X.Offset + delta.X,
+		frameStartPos.Y.Scale,
+		frameStartPos.Y.Offset + delta.Y
+	)
 end))
 
 table.insert(connections, UserInputService.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+	if input == dragInputObj or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 		dragging = false
+		dragInputObj = nil
+		mainFrame.Rotation = 0
 	end
 end))
 
@@ -860,7 +933,7 @@ local function addSlider(parent, labelText, minVal, maxVal, currentVal, order, o
 
 	local track = Instance.new("TextButton")
 	track.Size = UDim2.new(1, -12, 0, mobile and 10 or 8)
-	track.Position = UDim2.fromOffset(6, mobile and 19 or 19)
+	track.Position = UDim2.fromOffset(6, 19)
 	track.BackgroundColor3 = Color3.fromRGB(65, 72, 95)
 	track.Text = ""
 	track.BorderSizePixel = 0
@@ -935,6 +1008,7 @@ local SLOT_NAMES = { "1: Style", "2: Fruit", "3: Sword" }
 addBtn(farmPage, "Item: " .. SLOT_NAMES[state.selectedSlot], Color3.fromRGB(55, 62, 82), 4, function(b)
 	state.selectedSlot = (state.selectedSlot % 3) + 1
 	lockedTool = nil
+	lastEquippedSlot = 0
 	b.Text = "Item: " .. SLOT_NAMES[state.selectedSlot]
 	equipSelectedOnce(true)
 end)
