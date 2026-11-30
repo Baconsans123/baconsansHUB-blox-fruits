@@ -1,14 +1,17 @@
--- Blox Fruits All-in-One Modular Controller (Luau)
--- Все модули по умолчанию выставлены в true
+-- Blox Fruits All-in-One Modular Controller (PC + Mobile)
+-- Все основные модули по умолчанию выставлены в true
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 local VirtualUser = game:GetService("VirtualUser")
+local StarterGui = game:GetService("StarterGui")
 
 local LocalPlayer = Players.LocalPlayer
+local isMobile = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 
--- 1. ЕДИНЫЙ КОНФИГ (все функции включены по умолчанию)
+-- 1. ЕДИНЫЙ КОНФИГ (с автоподстройкой под телефон или ПК)
 local Config = {
 	AutoFarmLevel = true,
 	AutoBoss = true,
@@ -19,7 +22,7 @@ local Config = {
 	AutoHaki = true,
 	AutoFruitCollect = true,
 	FruitNotifier = true,
-	ChestFarm = false, -- оставлено false по умолчанию, чтобы не перебивало фарм мобов
+	ChestFarm = false, -- выключено по умолчанию, чтобы не сбивало фарм мобов
 	AutoRaid = true,
 	SeaEvents = true,
 	ESP_FruitsAndBosses = true,
@@ -28,7 +31,7 @@ local Config = {
 	WalkSpeedBoost = 28,
 	JumpPowerBoost = 65,
 	FarmDistance = 18,
-	TweenSpeed = 240,
+	TweenSpeed = isMobile and 200 or 240, -- на телефоне чуть плавнее, чтобы меньше лагало
 }
 
 -- 2. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
@@ -66,7 +69,7 @@ end
 
 local function notify(title, text)
 	pcall(function()
-		game:GetService("StarterGui"):SetCore("SendNotification", {
+		StarterGui:SetCore("SendNotification", {
 			Title = title,
 			Text = text,
 			Duration = 4,
@@ -113,7 +116,7 @@ end)
 local knownFruits = {}
 
 task.spawn(function()
-	while task.wait(1.5) do
+	while task.wait(isMobile and 2.0 or 1.5) do
 		if not (Config.AutoFruitCollect or Config.FruitNotifier) then continue end
 
 		for _, obj in ipairs(workspace:GetChildren()) do
@@ -145,7 +148,7 @@ local function clearESP()
 end
 
 task.spawn(function()
-	while task.wait(2) do
+	while task.wait(isMobile and 2.5 or 2.0) do
 		clearESP()
 		if not Config.ESP_FruitsAndBosses then continue end
 
@@ -153,7 +156,7 @@ task.spawn(function()
 			local targetPart = obj:IsA("Tool") and obj:FindFirstChild("Handle") or obj:FindFirstChild("HumanoidRootPart")
 			if targetPart and (string.find(string.lower(obj.Name), "fruit") or obj:FindFirstChild("Humanoid")) then
 				local billboard = Instance.new("BillboardGui")
-				billboard.Size = UDim2.new(0, 140, 0, 30)
+				billboard.Size = UDim2.new(0, isMobile and 120 or 140, 0, 28)
 				billboard.StudsOffset = Vector3.new(0, 2.5, 0)
 				billboard.AlwaysOnTop = true
 				billboard.Adornee = targetPart
@@ -165,7 +168,7 @@ task.spawn(function()
 				label.TextColor3 = Color3.fromRGB(255, 220, 90)
 				label.TextStrokeTransparency = 0.2
 				label.Font = Enum.Font.GothamBold
-				label.TextSize = 13
+				label.TextSize = isMobile and 12 or 13
 				label.Text = obj.Name
 				label.Parent = billboard
 			end
@@ -173,40 +176,22 @@ task.spawn(function()
 	end
 end)
 
--- 6. ЗАГЛУШКИ ДЛЯ ИГРОВЫХ REMOTE-СОБЫТИЙ (подключаются под актуальные пути игры/хаба)
+-- 6. ЗАГЛУШКИ ДЛЯ ИГРОВЫХ REMOTE-СОБЫТИЙ
 local Modules = {
-	AutoFarmLevel = function()
-		-- Сюда подключается логика выбора квеста/моба по уровню и авто-атаки
-	end,
-	AutoBoss = function()
-		-- Сюда подключается проверка спавна боссов и фарм босса
-	end,
-	AutoQuest = function()
-		-- Сюда подключается взятие актуального квеста у NPC
-	end,
-	FastAttack = function()
-		-- Сюда подключается быстрый триггер ударов/комбо
-	end,
-	BringMob = function()
-		-- Сюда подключается притягивание мобов к точке фарма
-	end,
-	AutoStats = function()
-		-- Сюда подключается авто-прокачка характеристик (Melee / Defense / Fruit / Sword)
-	end,
-	AutoHaki = function()
-		-- Сюда подключается авто-активация Aura / Buso Haki
-	end,
-	AutoRaid = function()
-		-- Сюда подключается логика рейдов и перехода между островами
-	end,
-	SeaEvents = function()
-		-- Сюда подключается поиск и фарм морских событий
-	end,
+	AutoFarmLevel = function() end,
+	AutoBoss = function() end,
+	AutoQuest = function() end,
+	FastAttack = function() end,
+	BringMob = function() end,
+	AutoStats = function() end,
+	AutoHaki = function() end,
+	AutoRaid = function() end,
+	SeaEvents = function() end,
 }
 
 for moduleName, handler in pairs(Modules) do
 	task.spawn(function()
-		while task.wait(0.35) do
+		while task.wait(isMobile and 0.45 or 0.35) do
 			if Config[moduleName] then
 				pcall(handler)
 			end
@@ -214,34 +199,83 @@ for moduleName, handler in pairs(Modules) do
 	end)
 end
 
--- 7. КОМПАКТНЫЙ ПЕРЕКЛЮЧАТЕЛЬ СТАТУСА
+-- 7. АДАПТИВНЫЙ ИНТЕРФЕЙС (КРУПНАЯ КНОПКА ДЛЯ ТЕЛЕФОНА + ПЕРЕТАСКИВАНИЕ)
+local function makeDraggable(guiObject)
+	local dragging = false
+	local dragInput = nil
+	local dragStart = nil
+	local startPos = nil
+
+	guiObject.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = guiObject.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	guiObject.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - dragStart
+			guiObject.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
 local function createToggleUI()
 	local screenGui = Instance.new("ScreenGui")
 	screenGui.Name = "BF_AllInOne_UI"
 	screenGui.ResetOnSpawn = false
+	screenGui.IgnoreGuiInset = true
 	screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
 
+	local width = isMobile and 170 or 210
+	local height = isMobile and 54 or 44
+
 	local frame = Instance.new("Frame")
-	frame.Size = UDim2.new(0, 210, 0, 44)
-	frame.Position = UDim2.new(0, 16, 0.5, -22)
+	frame.Size = UDim2.new(0, width, 0, height)
+	frame.Position = UDim2.new(0, 18, 0.35, 0)
 	frame.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
 	frame.BorderSizePixel = 0
 	frame.Active = true
-	frame.Draggable = true
 	frame.Parent = screenGui
 
 	local corner = Instance.new("UICorner")
-	corner.CornerRadius = UDim.new(0, 8)
+	corner.CornerRadius = UDim.new(0, 10)
 	corner.Parent = frame
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(70, 75, 90)
+	stroke.Thickness = 1.5
+	stroke.Parent = frame
 
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.fromScale(1, 1)
 	btn.BackgroundTransparency = 1
 	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 13
+	btn.TextSize = isMobile and 14 or 13
 	btn.TextColor3 = Color3.fromRGB(120, 255, 150)
-	btn.Text = "BF All-in-One: ACTIVE"
+	btn.Text = "BF All-in-One: ON"
 	btn.Parent = frame
+
+	makeDraggable(frame)
 
 	local masterEnabled = true
 	btn.MouseButton1Click:Connect(function()
@@ -251,10 +285,10 @@ local function createToggleUI()
 				Config[k] = masterEnabled
 			end
 		end
-		btn.Text = masterEnabled and "BF All-in-One: ACTIVE" or "BF All-in-One: PAUSED"
+		btn.Text = masterEnabled and "BF All-in-One: ON" or "BF All-in-One: PAUSED"
 		btn.TextColor3 = masterEnabled and Color3.fromRGB(120, 255, 150) or Color3.fromRGB(255, 120, 120)
 	end)
 end
 
 createToggleUI()
-notify("BF All-in-One", "Скрипт запущен. Основные модули включены.")
+notify("BF All-in-One", isMobile and "Режим телефона включён." or "Режим ПК включён.")
