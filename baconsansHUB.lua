@@ -405,7 +405,11 @@ local function stepKillAura()
 	for i = #enemyList, 1, -1 do
 		local mob = enemyList[i]
 		local mHum = mob and mob:FindFirstChildOfClass("Humanoid")
-		local _, mPos = (mob and mob.Parent and isHostileMob(mob, char) and mHum and mHum.Health > 0) and getMobRootAndPos(mob) or (nil, nil)
+		local mPos = nil
+		if mob and mob.Parent and isHostileMob(mob, char) and mHum and mHum.Health > 0 then
+			local _, pos = getMobRootAndPos(mob)
+			mPos = pos
+		end
 		if not mPos then
 			table.remove(enemyList, i)
 		else
@@ -481,7 +485,11 @@ local function findNpcTarget()
 	for i = #enemyList, 1, -1 do
 		local obj = enemyList[i]
 		local hum = obj and obj:FindFirstChildOfClass("Humanoid")
-		local _, mPos = (obj and obj.Parent and isHostileMob(obj, char) and hum and hum.Health > 0) and getMobRootAndPos(obj) or (nil, nil)
+		local mPos = nil
+		if obj and obj.Parent and isHostileMob(obj, char) and hum and hum.Health > 0 then
+			local _, pos = getMobRootAndPos(obj)
+			mPos = pos
+		end
 		if not mPos then
 			table.remove(enemyList, i)
 		else
