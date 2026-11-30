@@ -625,7 +625,6 @@ table.insert(connections, gui.Destroying:Connect(function()
 	end
 end))
 
--- ГОРИЗОНТАЛЬНОЕ МЕНЮ baconsansHUB
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = HUB_NAME .. "_Frame"
 mainFrame.Size = UDim2.fromOffset(455, 255)
@@ -863,7 +862,6 @@ local function addSlider(parent, labelText, minVal, maxVal, currentVal, order, o
 	end))
 end
 
--- === FARM ===
 local farmPage = pages["Farm"]
 
 addBtn(farmPage, "NPC Farm: OFF", Color3.fromRGB(130, 48, 48), 1, function(b)
@@ -909,7 +907,6 @@ addSlider(farmPage, "Aura Radius", 10, 120, state.auraRadius, 6, function(val)
 	state.auraRadius = val
 end)
 
--- === ESP ===
 local espPage = pages["ESP"]
 
 addBtn(espPage, "ESP Fruits: ON", Color3.fromRGB(45, 135, 80), 1, function(b)
@@ -933,7 +930,6 @@ addBtn(espPage, "ESP Players: OFF", Color3.fromRGB(130, 48, 48), 3, function(b)
 	refreshEsp()
 end)
 
--- === TELEPORT ===
 local tpPage = pages["Teleport"]
 
 local SEA_MODES = { "Auto", "Sea 1", "Sea 2" }
@@ -979,7 +975,6 @@ addBtn(tpPage, "Fly To Island", Color3.fromRGB(45, 110, 145), 4, function()
 	end
 end)
 
--- === SETTINGS ===
 local setPage = pages["Settings"]
 
 addSlider(setPage, "Fly Speed", 50, 450, state.flySpeed, 1, function(val)
