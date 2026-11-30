@@ -12,7 +12,9 @@ local playerGui = player:WaitForChild("PlayerGui")
 
 local oldGui = playerGui:FindFirstChild(HUB_NAME .. "_Gui")
 if oldGui then
-	oldGui:Destroy()
+	pcall(function()
+		oldGui:Destroy()
+	end)
 end
 
 local gui = Instance.new("ScreenGui")
@@ -87,6 +89,7 @@ local lockedTool: Tool? = nil
 local lastEquippedSlot = 0
 local connections: { RBXScriptConnection } = {}
 local running = true
+local isDestroying = false
 
 local function getActiveSeaNumber(): number
 	if state.seaMode == "Sea 1" then return 1 end
@@ -161,7 +164,6 @@ local function isChestSpawned(inst: Instance): boolean
 	return true
 end
 
--- Строго чужой моб/NPC с живым Humanoid и HumanoidRootPart; себя и игроков не трогаем
 local function isHostileMob(model: Model, char: Model): boolean
 	if not model or model == char or model == player.Character then return false end
 	if model:IsDescendantOf(char) or char:IsDescendantOf(model) then return false end
@@ -180,8 +182,8 @@ local enemyList: { Model } = {}
 local function clearEsp(inst: Instance)
 	local entry = espCache[inst]
 	if entry then
-		if entry.hl then entry.hl:Destroy() end
-		if entry.bb then entry.bb:Destroy() end
+		if entry.hl then pcall(function() entry.hl:Destroy() end) end
+		if entry.bb then pcall(function() entry.bb:Destroy() end) end
 		espCache[inst] = nil
 	end
 end
@@ -190,6 +192,7 @@ local function clearAllEsp()
 	for inst, _ in pairs(espCache) do
 		clearEsp(inst)
 	end
+	table.clear(espCache)
 end
 
 local function setEsp(inst: Instance, enabled: boolean, color: Color3, tag: string)
@@ -350,7 +353,6 @@ local function findSelectedTool(): Tool?
 	return fallback
 end
 
--- Берём выбранный предмет один раз при переключении слота или появлении персонажа, без дёргания инвентаря в цикле
 local function equipSelectedOnce(force: boolean)
 	if not running then return end
 	if not force and lastEquippedSlot == state.selectedSlot and lockedTool and lockedTool.Parent == player.Character then
@@ -381,7 +383,6 @@ local function getAttackRemotes(): { RemoteEvent }
 		for _, rem in ipairs(ReplicatedStorage:GetDescendants()) do
 			if rem:IsA("RemoteEvent") then
 				local rn = string.lower(rem.Name)
-				-- Берём только явные события атаки/удара, избегая общих событий урона
 				if (string.find(rn, "attack") or string.find(rn, "combat") or string.find(rn, "punch") or string.find(rn, "swing"))
 					and not string.find(rn, "takedamage") and not string.find(rn, "hurt") then
 					table.insert(attackRemotes, rem)
@@ -392,7 +393,6 @@ local function getAttackRemotes(): { RemoteEvent }
 	return attackRemotes
 end
 
--- Атака только чужих мобов в заданном радиусе без притягивания и без дёргания инвентаря
 local lastAuraSwing = 0
 local function stepKillAura()
 	if not state.killAura or not running then return end
@@ -567,27 +567,53 @@ end
 local function applyFpsBoost(enable: boolean)
 	pcall(function()
 		Lighting.GlobalShadows = not enable
-		settings().Rendering.QualityLevel = enable and Enum.QualityLevel.Level01 or Enum.QualityLevel.Automatic
+		if settings and settings().Rendering then
+			settings().Rendering.QualityLevel = enable and Enum.QualityLevel.Level01 or Enum.QualityLevel.Automatic
+		end
 	end)
 	refreshEsp()
 end
 
 local function destroyHub()
+	if isDestroying then return end
+	isDestroying = true
 	running = false
+
 	state.autoFarmNpc = false
 	state.chestFarm = false
 	state.fruitTp = false
 	state.killAura = false
+	lockedTool = nil
+	lastEquippedSlot = 0
 	flyGoalPos = nil
+	flyLookAt = nil
+
 	for _, conn in ipairs(connections) do
-		conn:Disconnect()
+		pcall(function()
+			conn:Disconnect()
+		end)
 	end
 	table.clear(connections)
+
 	clearAllEsp()
-	if gui and gui.Parent then
-		gui:Destroy()
+	table.clear(fruitList)
+	table.clear(chestList)
+	table.clear(enemyList)
+
+	if gui then
+		local targetGui = gui
+		gui = nil :: any
+		pcall(function()
+			targetGui:Destroy()
+		end)
 	end
 end
+
+table.insert(connections, gui.Destroying:Connect(function()
+	if not isDestroying then
+		destroyHub()
+	end
+end))
 
 -- ГОРИЗОНТАЛЬНОЕ МЕНЮ baconsansHUB
 local mainFrame = Instance.new("Frame")
@@ -984,6 +1010,7 @@ table.insert(connections, player.CharacterAdded:Connect(function()
 	lastEquippedSlot = 0
 	if running then
 		task.defer(function()
+			if not running then return end
 			equipSelectedOnce(true)
 			rebuildWorldCaches()
 			refreshEsp()
@@ -996,7 +1023,7 @@ refreshEsp()
 refreshSeaLabels()
 
 table.insert(connections, Workspace.ChildRemoved:Connect(function(obj)
-	if espCache[obj] then
+	if running and espCache[obj] then
 		clearEsp(obj)
 	end
 end))
@@ -1015,11 +1042,11 @@ for _, plr in ipairs(Players:GetPlayers()) do
 	end
 end
 
--- Редкое обновление кэша (раз в 6 сек) вместо частого сканирования всего Workspace
+local localGuiRef = gui
 task.spawn(function()
-	while running and gui.Parent do
+	while running and localGuiRef and localGuiRef.Parent do
 		task.wait(6.0)
-		if not running then break end
+		if not running or not localGuiRef or not localGuiRef.Parent then break end
 		rebuildWorldCaches()
 		refreshEsp()
 	end
