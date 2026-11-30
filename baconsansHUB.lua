@@ -50,9 +50,9 @@ local SEA_2_ISLANDS = {
 	{ name = "Dark Arena", pos = Vector3.new(3780, 15, -3460) },
 }
 
-local SEA_2_PLACE_IDS: { [number]: boolean } = {}
+local SEA_2_PLACE_IDS = {}
 
-local function detectSea(): number
+local function detectSea()
 	if SEA_2_PLACE_IDS[game.PlaceId] then
 		return 2
 	end
@@ -85,13 +85,13 @@ local state = {
 	islandIdx = 1,
 }
 
-local lockedTool: Tool? = nil
+local lockedTool = nil
 local lastEquippedSlot = 0
-local connections: { RBXScriptConnection } = {}
+local connections = {}
 local running = true
 local isDestroying = false
 
-local function getActiveSeaNumber(): number
+local function getActiveSeaNumber()
 	if state.seaMode == "Sea 1" then return 1 end
 	if state.seaMode == "Sea 2" then return 2 end
 	return detectSea()
@@ -101,7 +101,7 @@ local function getCurrentIslands()
 	return (getActiveSeaNumber() == 2) and SEA_2_ISLANDS or SEA_1_ISLANDS
 end
 
-local function getAnchor(inst: Instance): BasePart?
+local function getAnchor(inst)
 	if not inst or not inst.Parent then return nil end
 	if inst:IsA("BasePart") then
 		return inst
@@ -114,7 +114,7 @@ local function getAnchor(inst: Instance): BasePart?
 	return nil
 end
 
-local function getMobRootAndPos(model: Model): (BasePart?, Vector3?)
+local function getMobRootAndPos(model)
 	local root = model:FindFirstChild("HumanoidRootPart")
 	if root and root:IsA("BasePart") then
 		return root, root.Position
@@ -122,7 +122,7 @@ local function getMobRootAndPos(model: Model): (BasePart?, Vector3?)
 	return nil, nil
 end
 
-local function isFruit(inst: Instance): boolean
+local function isFruit(inst)
 	if not inst or not inst.Parent or inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
 	if not (inst:IsA("Model") or inst:IsA("Tool") or inst:IsA("BasePart")) then return false end
 	if inst:FindFirstChildOfClass("Humanoid") then return false end
@@ -135,7 +135,7 @@ local function isFruit(inst: Instance): boolean
 	return false
 end
 
-local function isChestSpawned(inst: Instance): boolean
+local function isChestSpawned(inst)
 	if not inst or not inst.Parent then return false end
 	if not (inst:IsA("Model") or inst:IsA("BasePart")) then return false end
 	if inst:IsA("BasePart") and (inst.Size.X > 18 or inst.Size.Y > 18 or inst.Size.Z > 18) then return false end
@@ -164,7 +164,7 @@ local function isChestSpawned(inst: Instance): boolean
 	return true
 end
 
-local function isHostileMob(model: Model, char: Model): boolean
+local function isHostileMob(model, char)
 	if not model or model == char or model == player.Character then return false end
 	if model:IsDescendantOf(char) or char:IsDescendantOf(model) then return false end
 	if Players:GetPlayerFromCharacter(model) ~= nil then return false end
@@ -174,12 +174,12 @@ local function isHostileMob(model: Model, char: Model): boolean
 	return root ~= nil
 end
 
-local espCache: { [Instance]: { hl: Highlight?, bb: BillboardGui?, lbl: TextLabel? } } = {}
-local fruitList: { Instance } = {}
-local chestList: { Instance } = {}
-local enemyList: { Model } = {}
+local espCache = {}
+local fruitList = {}
+local chestList = {}
+local enemyList = {}
 
-local function clearEsp(inst: Instance)
+local function clearEsp(inst)
 	local entry = espCache[inst]
 	if entry then
 		if entry.hl then pcall(function() entry.hl:Destroy() end) end
@@ -195,7 +195,7 @@ local function clearAllEsp()
 	table.clear(espCache)
 end
 
-local function setEsp(inst: Instance, enabled: boolean, color: Color3, tag: string)
+local function setEsp(inst, enabled, color, tag)
 	if not enabled or not running then
 		clearEsp(inst)
 		return
@@ -252,9 +252,9 @@ end
 
 local function rebuildWorldCaches()
 	if not running then return end
-	local newFruits: { Instance } = {}
-	local newChests: { Instance } = {}
-	local newEnemies: { Model } = {}
+	local newFruits = {}
+	local newChests = {}
+	local newEnemies = {}
 
 	local char = player.Character
 	for _, obj in ipairs(Workspace:GetDescendants()) do
@@ -307,7 +307,7 @@ local function refreshEsp()
 	end
 end
 
-local function isSlotMatch(tool: Tool, slot: number): boolean
+local function isSlotMatch(tool, slot)
 	local n = string.lower(tool.Name)
 	if slot == 1 then
 		return string.find(n, "combat") ~= nil or string.find(n, "style") ~= nil or string.find(n, "melee") ~= nil or string.find(n, "fight") ~= nil
@@ -319,7 +319,7 @@ local function isSlotMatch(tool: Tool, slot: number): boolean
 	return false
 end
 
-local function findSelectedTool(): Tool?
+local function findSelectedTool()
 	local char = player.Character
 	local backpack = player:FindFirstChild("Backpack")
 
@@ -329,7 +329,7 @@ local function findSelectedTool(): Tool?
 		end
 	end
 
-	local ordered: { Tool } = {}
+	local ordered = {}
 	if char then
 		for _, t in ipairs(char:GetChildren()) do
 			if t:IsA("Tool") then table.insert(ordered, t) end
@@ -353,7 +353,7 @@ local function findSelectedTool(): Tool?
 	return fallback
 end
 
-local function equipSelectedOnce(force: boolean)
+local function equipSelectedOnce(force)
 	if not running then return end
 	if not force and lastEquippedSlot == state.selectedSlot and lockedTool and lockedTool.Parent == player.Character then
 		return
@@ -373,9 +373,9 @@ local function equipSelectedOnce(force: boolean)
 	end
 end
 
-local attackRemotes: { RemoteEvent } = {}
+local attackRemotes = {}
 local lastRemoteScan = 0
-local function getAttackRemotes(): { RemoteEvent }
+local function getAttackRemotes()
 	local now = os.clock()
 	if now - lastRemoteScan > 20 then
 		lastRemoteScan = now
@@ -397,11 +397,11 @@ local lastAuraSwing = 0
 local function stepKillAura()
 	if not state.killAura or not running then return end
 	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (root and hum and hum.Health > 0) then return end
 
-	local targetsInRadius: { { model: Model, pos: Vector3 } } = {}
+	local targetsInRadius = {}
 	for i = #enemyList, 1, -1 do
 		local mob = enemyList[i]
 		local mHum = mob and mob:FindFirstChildOfClass("Humanoid")
@@ -441,7 +441,7 @@ local function stepKillAura()
 	end
 end
 
-local function getPlayerLevel(): number
+local function getPlayerLevel()
 	local ls = player:FindFirstChild("leaderstats")
 	if ls then
 		local lvl = ls:FindFirstChild("Level") or ls:FindFirstChild("Lvl")
@@ -459,7 +459,7 @@ local function getPlayerLevel(): number
 	return 1
 end
 
-local function getMobLevel(mob: Instance): number?
+local function getMobLevel(mob)
 	local attr = mob:GetAttribute("Level")
 	if typeof(attr) == "number" then return attr end
 	local v = mob:FindFirstChild("Level") or mob:FindFirstChild("Lvl")
@@ -469,13 +469,13 @@ local function getMobLevel(mob: Instance): number?
 	return nil
 end
 
-local function findNpcTarget(): Vector3?
+local function findNpcTarget()
 	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not root then return nil end
 
 	local pLvl = getPlayerLevel()
-	local bestPos: Vector3? = nil
+	local bestPos = nil
 	local bestScore = math.huge
 
 	for i = #enemyList, 1, -1 do
@@ -502,12 +502,12 @@ local function findNpcTarget(): Vector3?
 	return bestPos
 end
 
-local function findChestTarget(): BasePart?
+local function findChestTarget()
 	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not root then return nil end
 
-	local best: BasePart? = nil
+	local best = nil
 	local bestDist = math.huge
 
 	for i = #chestList, 1, -1 do
@@ -529,12 +529,12 @@ local function findChestTarget(): BasePart?
 	return best
 end
 
-local function findFruitTarget(): BasePart?
+local function findFruitTarget()
 	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not root then return nil end
 
-	local best: BasePart? = nil
+	local best = nil
 	local bestDist = math.huge
 
 	for i = #fruitList, 1, -1 do
@@ -556,15 +556,15 @@ local function findFruitTarget(): BasePart?
 	return best
 end
 
-local flyGoalPos: Vector3? = nil
-local flyLookAt: Vector3? = nil
+local flyGoalPos = nil
+local flyLookAt = nil
 
-local function flyToward(goal: Vector3, lookTarget: Vector3?)
+local function flyToward(goal, lookTarget)
 	flyGoalPos = goal
 	flyLookAt = lookTarget or goal
 end
 
-local function applyFpsBoost(enable: boolean)
+local function applyFpsBoost(enable)
 	pcall(function()
 		Lighting.GlobalShadows = not enable
 		if settings and settings().Rendering then
@@ -573,6 +573,8 @@ local function applyFpsBoost(enable: boolean)
 	end)
 	refreshEsp()
 end
+
+local activeGui = gui
 
 local function destroyHub()
 	if isDestroying then return end
@@ -600,9 +602,9 @@ local function destroyHub()
 	table.clear(chestList)
 	table.clear(enemyList)
 
-	if gui then
-		local targetGui = gui
-		gui = nil :: any
+	local targetGui = activeGui
+	activeGui = nil
+	if targetGui then
 		pcall(function()
 			targetGui:Destroy()
 		end)
@@ -718,10 +720,10 @@ tabLayout.FillDirection = Enum.FillDirection.Horizontal
 tabLayout.Padding = UDim.new(0, 6)
 tabLayout.Parent = tabBar
 
-local pages: { [string]: ScrollingFrame } = {}
-local tabButtons: { [string]: TextButton } = {}
+local pages = {}
+local tabButtons = {}
 
-local function createPage(name: string): ScrollingFrame
+local function createPage(name)
 	local p = Instance.new("ScrollingFrame")
 	p.Name = name .. "Page"
 	p.Size = UDim2.new(1, -16, 1, -42)
@@ -743,7 +745,7 @@ local function createPage(name: string): ScrollingFrame
 	return p
 end
 
-local function switchTab(tabName: string)
+local function switchTab(tabName)
 	state.activeTab = tabName
 	for name, page in pairs(pages) do
 		page.Visible = (name == tabName)
@@ -772,7 +774,7 @@ for _, tabName in ipairs({ "Farm", "ESP", "Teleport", "Settings" }) do
 	end))
 end
 
-local function addBtn(parent: Instance, text: string, bg: Color3, order: number, cb: (TextButton) -> ()): TextButton
+local function addBtn(parent, text, bg, order, cb)
 	local b = Instance.new("TextButton")
 	b.BackgroundColor3 = bg
 	b.TextColor3 = Color3.new(1, 1, 1)
@@ -789,7 +791,7 @@ local function addBtn(parent: Instance, text: string, bg: Color3, order: number,
 	return b
 end
 
-local function addSlider(parent: Instance, labelText: string, minVal: number, maxVal: number, currentVal: number, order: number, onChange: (number) -> ())
+local function addSlider(parent, labelText, minVal, maxVal, currentVal, order, onChange)
 	local wrap = Instance.new("Frame")
 	wrap.BackgroundColor3 = Color3.fromRGB(34, 38, 50)
 	wrap.BorderSizePixel = 0
@@ -825,7 +827,7 @@ local function addSlider(parent: Instance, labelText: string, minVal: number, ma
 	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
 
 	local isDraggingSlider = false
-	local function applyX(xPos: number)
+	local function applyX(xPos)
 		local rel = math.clamp((xPos - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
 		local val = math.floor(minVal + rel * (maxVal - minVal) + 0.5)
 		fill.Size = UDim2.fromScale(rel, 1)
@@ -929,7 +931,7 @@ local tpPage = pages["Teleport"]
 local SEA_MODES = { "Auto", "Sea 1", "Sea 2" }
 local seaModeIdx = 1
 
-local islandBtn: TextButton
+local islandBtn
 local function refreshSeaLabels()
 	local islands = getCurrentIslands()
 	if state.islandIdx > #islands then
@@ -1042,7 +1044,7 @@ for _, plr in ipairs(Players:GetPlayers()) do
 	end
 end
 
-local localGuiRef = gui
+local localGuiRef = activeGui
 task.spawn(function()
 	while running and localGuiRef and localGuiRef.Parent do
 		task.wait(6.0)
@@ -1070,7 +1072,7 @@ local lastTargetPick = 0
 table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 	if not running then return end
 	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart") :: BasePart?
+	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (root and hum and hum.Health > 0) then return end
 
