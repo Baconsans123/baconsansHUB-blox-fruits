@@ -20,6 +20,7 @@ end
 local gui = Instance.new("ScreenGui")
 gui.Name = HUB_NAME .. "_Gui"
 gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = playerGui
 
 local SEA_1_ISLANDS = {
@@ -51,6 +52,10 @@ local SEA_2_ISLANDS = {
 }
 
 local SEA_2_PLACE_IDS = {}
+
+local function isMobileDevice()
+	return UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+end
 
 local function detectSea()
 	if SEA_2_PLACE_IDS[game.PlaceId] then
@@ -90,6 +95,7 @@ local lastEquippedSlot = 0
 local connections = {}
 local running = true
 local isDestroying = false
+local isScanningWorld = false
 
 local function getActiveSeaNumber()
 	if state.seaMode == "Sea 1" then return 1 end
@@ -250,28 +256,6 @@ local function setEsp(inst, enabled, color, tag)
 	end
 end
 
-local function rebuildWorldCaches()
-	if not running then return end
-	local newFruits = {}
-	local newChests = {}
-	local newEnemies = {}
-
-	local char = player.Character
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if isFruit(obj) then
-			table.insert(newFruits, obj)
-		elseif isChestSpawned(obj) then
-			table.insert(newChests, obj)
-		elseif obj:IsA("Model") and char and isHostileMob(obj, char) then
-			table.insert(newEnemies, obj)
-		end
-	end
-
-	fruitList = newFruits
-	chestList = newChests
-	enemyList = newEnemies
-end
-
 local function refreshEsp()
 	if not running then return end
 	for inst, _ in pairs(espCache) do
@@ -290,12 +274,16 @@ local function refreshEsp()
 
 	if state.espFruits then
 		for _, obj in ipairs(fruitList) do
-			setEsp(obj, true, Color3.fromRGB(255, 220, 70), "[F]")
+			if obj and obj.Parent then
+				setEsp(obj, true, Color3.fromRGB(255, 220, 70), "[F]")
+			end
 		end
 	end
 	if state.espChests then
 		for _, obj in ipairs(chestList) do
-			setEsp(obj, true, Color3.fromRGB(85, 255, 140), "[C]")
+			if obj and obj.Parent then
+				setEsp(obj, true, Color3.fromRGB(85, 255, 140), "[C]")
+			end
 		end
 	end
 	if state.espPlayers then
@@ -305,6 +293,53 @@ local function refreshEsp()
 			end
 		end
 	end
+end
+
+local function scanWorldChunked()
+	if not running or isScanningWorld then return end
+	isScanningWorld = true
+
+	task.spawn(function()
+		local ok, err = pcall(function()
+			local newFruits = {}
+			local newChests = {}
+			local newEnemies = {}
+			local char = player.Character
+
+			local desc = Workspace:GetDescendants()
+			local batchSize = isMobileDevice() and 220 or 350
+
+			for i = 1, #desc do
+				if not running then break end
+				local obj = desc[i]
+				if obj and obj.Parent then
+					if isFruit(obj) then
+						table.insert(newFruits, obj)
+					elseif isChestSpawned(obj) then
+						table.insert(newChests, obj)
+					elseif obj:IsA("Model") and char and isHostileMob(obj, char) then
+						table.insert(newEnemies, obj)
+					end
+				end
+
+				if i % batchSize == 0 then
+					task.wait()
+				end
+			end
+
+			if running then
+				fruitList = newFruits
+				chestList = newChests
+				enemyList = newEnemies
+				refreshEsp()
+			end
+		end)
+
+		if not ok then
+			warn("baconsansHUB scan warning: " .. tostring(err))
+		end
+		isScanningWorld = false
+	end)
 end
 
 local function isSlotMatch(tool, slot)
@@ -377,7 +412,7 @@ local attackRemotes = {}
 local lastRemoteScan = 0
 local function getAttackRemotes()
 	local now = os.clock()
-	if now - lastRemoteScan > 20 then
+	if now - lastRemoteScan > 30 then
 		lastRemoteScan = now
 		table.clear(attackRemotes)
 		for _, rem in ipairs(ReplicatedStorage:GetDescendants()) do
@@ -625,10 +660,17 @@ table.insert(connections, gui.Destroying:Connect(function()
 	end
 end))
 
+local mobile = isMobileDevice()
+local menuWidth = mobile and 390 or 455
+local menuHeight = mobile and 230 or 255
+local cellWidth = mobile and 118 or 139
+local cellHeight = mobile and 34 or 32
+local tabWidth = mobile and 89 or 105
+
 local mainFrame = Instance.new("Frame")
 mainFrame.Name = HUB_NAME .. "_Frame"
-mainFrame.Size = UDim2.fromOffset(455, 255)
-mainFrame.Position = UDim2.new(0.5, -227, 0.5, -127)
+mainFrame.Size = UDim2.fromOffset(menuWidth, menuHeight)
+mainFrame.Position = UDim2.new(0.5, -math.floor(menuWidth / 2), 0.5, -math.floor(menuHeight / 2))
 mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 mainFrame.BorderSizePixel = 0
 mainFrame.Parent = gui
@@ -636,31 +678,31 @@ Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 8)
 
 local topBar = Instance.new("Frame")
 topBar.Name = "TopBar"
-topBar.Size = UDim2.new(1, 0, 0, 30)
+topBar.Size = UDim2.new(1, 0, 0, 32)
 topBar.BackgroundColor3 = Color3.fromRGB(28, 31, 40)
 topBar.BorderSizePixel = 0
 topBar.Parent = mainFrame
 Instance.new("UICorner", topBar).CornerRadius = UDim.new(0, 8)
 
 local titleLbl = Instance.new("TextLabel")
-titleLbl.Size = UDim2.new(1, -74, 1, 0)
+titleLbl.Size = UDim2.new(1, -80, 1, 0)
 titleLbl.Position = UDim2.fromOffset(10, 0)
 titleLbl.BackgroundTransparency = 1
 titleLbl.Text = "≡ " .. HUB_NAME .. " (SEA " .. tostring(getActiveSeaNumber()) .. ")"
 titleLbl.TextXAlignment = Enum.TextXAlignment.Left
 titleLbl.TextColor3 = Color3.new(1, 1, 1)
 titleLbl.Font = Enum.Font.GothamBold
-titleLbl.TextSize = 13
+titleLbl.TextSize = mobile and 12 or 13
 titleLbl.Parent = topBar
 
 local minBtn = Instance.new("TextButton")
 minBtn.Name = "MinimizeBtn"
-minBtn.Size = UDim2.fromOffset(26, 22)
-minBtn.Position = UDim2.new(1, -60, 0, 4)
+minBtn.Size = UDim2.fromOffset(28, 24)
+minBtn.Position = UDim2.new(1, -64, 0, 4)
 minBtn.BackgroundColor3 = Color3.fromRGB(65, 72, 92)
 minBtn.TextColor3 = Color3.new(1, 1, 1)
 minBtn.Font = Enum.Font.GothamBold
-minBtn.TextSize = 13
+minBtn.TextSize = 14
 minBtn.Text = "-"
 minBtn.BorderSizePixel = 0
 minBtn.Parent = topBar
@@ -668,8 +710,8 @@ Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 5)
 
 local closeBtn = Instance.new("TextButton")
 closeBtn.Name = "CloseBtn"
-closeBtn.Size = UDim2.fromOffset(26, 22)
-closeBtn.Position = UDim2.new(1, -30, 0, 4)
+closeBtn.Size = UDim2.fromOffset(28, 24)
+closeBtn.Position = UDim2.new(1, -32, 0, 4)
 closeBtn.BackgroundColor3 = Color3.fromRGB(150, 48, 48)
 closeBtn.TextColor3 = Color3.new(1, 1, 1)
 closeBtn.Font = Enum.Font.GothamBold
@@ -711,8 +753,8 @@ end))
 
 local bodyFrame = Instance.new("Frame")
 bodyFrame.Name = "Body"
-bodyFrame.Size = UDim2.new(1, 0, 1, -30)
-bodyFrame.Position = UDim2.fromOffset(0, 30)
+bodyFrame.Size = UDim2.new(1, 0, 1, -32)
+bodyFrame.Position = UDim2.fromOffset(0, 32)
 bodyFrame.BackgroundTransparency = 1
 bodyFrame.Parent = mainFrame
 
@@ -724,7 +766,7 @@ tabBar.Parent = bodyFrame
 
 local tabLayout = Instance.new("UIListLayout")
 tabLayout.FillDirection = Enum.FillDirection.Horizontal
-tabLayout.Padding = UDim.new(0, 6)
+tabLayout.Padding = UDim.new(0, 5)
 tabLayout.Parent = tabBar
 
 local pages = {}
@@ -736,14 +778,14 @@ local function createPage(name)
 	p.Size = UDim2.new(1, -16, 1, -42)
 	p.Position = UDim2.fromOffset(8, 38)
 	p.BackgroundTransparency = 1
-	p.ScrollBarThickness = 4
+	p.ScrollBarThickness = mobile and 6 or 4
 	p.CanvasSize = UDim2.new(0, 0, 0, 0)
 	p.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	p.Visible = (name == state.activeTab)
 	p.Parent = bodyFrame
 
 	local grid = Instance.new("UIGridLayout")
-	grid.CellSize = UDim2.fromOffset(139, 32)
+	grid.CellSize = UDim2.fromOffset(cellWidth, cellHeight)
 	grid.CellPadding = UDim2.fromOffset(6, 6)
 	grid.SortOrder = Enum.SortOrder.LayoutOrder
 	grid.Parent = p
@@ -764,11 +806,11 @@ end
 
 for _, tabName in ipairs({ "Farm", "ESP", "Teleport", "Settings" }) do
 	local tBtn = Instance.new("TextButton")
-	tBtn.Size = UDim2.fromOffset(105, 28)
+	tBtn.Size = UDim2.fromOffset(tabWidth, 28)
 	tBtn.BackgroundColor3 = (tabName == state.activeTab) and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(38, 42, 54)
 	tBtn.TextColor3 = Color3.new(1, 1, 1)
 	tBtn.Font = Enum.Font.GothamBold
-	tBtn.TextSize = 12
+	tBtn.TextSize = mobile and 11 or 12
 	tBtn.Text = tabName
 	tBtn.BorderSizePixel = 0
 	tBtn.Parent = tabBar
@@ -786,7 +828,7 @@ local function addBtn(parent, text, bg, order, cb)
 	b.BackgroundColor3 = bg
 	b.TextColor3 = Color3.new(1, 1, 1)
 	b.Font = Enum.Font.GothamBold
-	b.TextSize = 11
+	b.TextSize = mobile and 10 or 11
 	b.Text = text
 	b.BorderSizePixel = 0
 	b.LayoutOrder = order
@@ -817,8 +859,8 @@ local function addSlider(parent, labelText, minVal, maxVal, currentVal, order, o
 	lbl.Parent = wrap
 
 	local track = Instance.new("TextButton")
-	track.Size = UDim2.new(1, -12, 0, 8)
-	track.Position = UDim2.fromOffset(6, 19)
+	track.Size = UDim2.new(1, -12, 0, mobile and 10 or 8)
+	track.Position = UDim2.fromOffset(6, mobile and 19 or 19)
 	track.BackgroundColor3 = Color3.fromRGB(65, 72, 95)
 	track.Text = ""
 	track.BorderSizePixel = 0
@@ -866,7 +908,10 @@ local farmPage = pages["Farm"]
 
 addBtn(farmPage, "NPC Farm: OFF", Color3.fromRGB(130, 48, 48), 1, function(b)
 	state.autoFarmNpc = not state.autoFarmNpc
-	if state.autoFarmNpc then state.chestFarm = false end
+	if state.autoFarmNpc then
+		state.chestFarm = false
+		scanWorldChunked()
+	end
 	b.Text = state.autoFarmNpc and "NPC Farm: ON" or "NPC Farm: OFF"
 	b.BackgroundColor3 = state.autoFarmNpc and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
 end)
@@ -875,7 +920,7 @@ addBtn(farmPage, "Chest Farm: OFF", Color3.fromRGB(130, 48, 48), 2, function(b)
 	state.chestFarm = not state.chestFarm
 	if state.chestFarm then
 		state.autoFarmNpc = false
-		rebuildWorldCaches()
+		scanWorldChunked()
 	end
 	b.Text = state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF"
 	b.BackgroundColor3 = state.chestFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
@@ -900,6 +945,7 @@ addBtn(farmPage, "KillAura: OFF", Color3.fromRGB(130, 48, 48), 5, function(b)
 	b.BackgroundColor3 = state.killAura and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
 	if state.killAura then
 		equipSelectedOnce(true)
+		scanWorldChunked()
 	end
 end)
 
@@ -920,7 +966,7 @@ addBtn(espPage, "ESP Chests: OFF", Color3.fromRGB(130, 48, 48), 2, function(b)
 	state.espChests = not state.espChests
 	b.Text = state.espChests and "ESP Chests: ON" or "ESP Chests: OFF"
 	b.BackgroundColor3 = state.espChests and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
-	refreshEsp()
+	if state.espChests then scanWorldChunked() else refreshEsp() end
 end)
 
 addBtn(espPage, "ESP Players: OFF", Color3.fromRGB(130, 48, 48), 3, function(b)
@@ -949,7 +995,7 @@ end
 
 addBtn(tpPage, "FruitTP: OFF", Color3.fromRGB(130, 48, 48), 1, function(b)
 	state.fruitTp = not state.fruitTp
-	if not state.fruitTp then flyGoalPos = nil end
+	if not state.fruitTp then flyGoalPos = nil else scanWorldChunked() end
 	b.Text = state.fruitTp and "FruitTP: ON" or "FruitTP: OFF"
 	b.BackgroundColor3 = state.fruitTp and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
 end)
@@ -991,7 +1037,7 @@ end)
 addBtn(setPage, "Collapse Menu", Color3.fromRGB(75, 60, 110), 3, function()
 	state.minimized = true
 	bodyFrame.Visible = false
-	mainFrame.Size = UDim2.fromOffset(215, 30)
+	mainFrame.Size = UDim2.fromOffset(215, 32)
 	minBtn.Text = "+"
 end)
 
@@ -1002,7 +1048,7 @@ end)
 table.insert(connections, minBtn.MouseButton1Click:Connect(function()
 	state.minimized = not state.minimized
 	bodyFrame.Visible = not state.minimized
-	mainFrame.Size = state.minimized and UDim2.fromOffset(215, 30) or UDim2.fromOffset(455, 255)
+	mainFrame.Size = state.minimized and UDim2.fromOffset(215, 32) or UDim2.fromOffset(menuWidth, menuHeight)
 	minBtn.Text = state.minimized and "+" or "-"
 end))
 
@@ -1017,15 +1063,13 @@ table.insert(connections, player.CharacterAdded:Connect(function()
 		task.defer(function()
 			if not running then return end
 			equipSelectedOnce(true)
-			rebuildWorldCaches()
-			refreshEsp()
+			scanWorldChunked()
 		end)
 	end
 end))
 
-rebuildWorldCaches()
-refreshEsp()
 refreshSeaLabels()
+scanWorldChunked()
 
 table.insert(connections, Workspace.ChildRemoved:Connect(function(obj)
 	if running and espCache[obj] then
@@ -1050,10 +1094,9 @@ end
 local localGuiRef = activeGui
 task.spawn(function()
 	while running and localGuiRef and localGuiRef.Parent do
-		task.wait(6.0)
+		task.wait(15.0)
 		if not running or not localGuiRef or not localGuiRef.Parent then break end
-		rebuildWorldCaches()
-		refreshEsp()
+		scanWorldChunked()
 	end
 end)
 
