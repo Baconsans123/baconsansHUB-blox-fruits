@@ -262,6 +262,8 @@ local running = true
 local isScanningWorld = false
 local targetNpcModel = nil
 local targetNpcAssignedAt = 0
+local activeQuestGoalPos = nil
+local activeQuestPrompt = nil
 local lastAttack = 0
 local lastQuestInteract = 0
 local noclipActiveLastTick = false
@@ -271,6 +273,13 @@ local chestCooldowns = {}
 local activeChestInst = nil
 local activeChestClaimedAt = 0
 local islandHopIdx = nil
+
+local function resetCombatAndQuestTargets()
+	targetNpcModel = nil
+	targetNpcAssignedAt = 0
+	activeQuestGoalPos = nil
+	activeQuestPrompt = nil
+end
 
 local function getActiveSeaNumber()
 	return state.detectedSea or detectSea()
@@ -654,7 +663,7 @@ local function matchesNpcFilter(model)
 	return string.find(string.lower(model.Name), filter, 1, true) ~= nil
 end
 
-local function isValidAliveNpc(model)
+local function isValidAliveNpc(model, nearIsland)
 	if not model or not model.Parent or not model:IsA("Model") then return false end
 	if not model:IsDescendantOf(Workspace) then return false end
 	if Players:GetPlayerFromCharacter(model) then return false end
@@ -664,6 +673,9 @@ local function isValidAliveNpc(model)
 	local hrp = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
 	if not (hum and hrp and hrp:IsA("BasePart")) then return false end
 	if hum.Health <= 0 then return false end
+	if nearIsland and (hrp.Position - nearIsland.pos).Magnitude > QUEST_AREA_RADIUS then
+		return false
+	end
 	return true, hum, hrp
 end
 
@@ -771,8 +783,7 @@ local function getNPCs(nearIsland)
 				local npcRoot = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
 				if npcRoot then
 					if nearIsland then
-						local islCenter = nearIsland.pos
-						if (npcRoot.Position - islCenter).Magnitude <= QUEST_AREA_RADIUS then
+						if (npcRoot.Position - nearIsland.pos).Magnitude <= QUEST_AREA_RADIUS then
 							table.insert(npcs, model)
 						end
 					else
@@ -853,8 +864,8 @@ pcall(function()
 	vimService = game:GetService("VirtualInputManager")
 end)
 
-local function attackNPC(npc)
-	if not state.autoAttack or not isValidAliveNpc(npc) then return end
+local function attackNPC(npc, nearIsland)
+	if not state.autoAttack or not isValidAliveNpc(npc, nearIsland) then return end
 	local char = player.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (char and hum and hum.Health > 0) then return end
@@ -1151,7 +1162,7 @@ local function destroyHub()
 	state.flyToIsland = false
 	flyGoalPos = nil
 	flyLookAt = nil
-	targetNpcModel = nil
+	resetCombatAndQuestTargets()
 	activeChestInst = nil
 	islandHopIdx = nil
 
@@ -1508,18 +1519,16 @@ end
 
 npcFarmBtn = addBtn(farmPage, state.npcFarm and "AUTO FARM: ON" or "AUTO FARM: OFF", state.npcFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 1, function()
 	state.npcFarm = not state.npcFarm
-	targetNpcModel = nil
+	resetCombatAndQuestTargets()
 	if state.npcFarm then
 		state.chestFarm = false
 		state.fruitTp = false
 		state.flyToIsland = false
 		activeChestInst = nil
 		islandHopIdx = nil
-	else
-		if not (state.chestFarm or state.fruitTp or state.flyToIsland) then
-			flyGoalPos = nil
-			flyLookAt = nil
-		end
+	elseif not (state.chestFarm or state.fruitTp or state.flyToIsland) then
+		flyGoalPos = nil
+		flyLookAt = nil
 	end
 	syncModeButtons()
 	saveState()
@@ -1527,7 +1536,7 @@ end)
 
 autoQuestBtn = addBtn(farmPage, state.autoQuest and "Auto Quest: ON" or "Auto Quest: OFF", state.autoQuest and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 2, function()
 	state.autoQuest = not state.autoQuest
-	targetNpcModel = nil
+	resetCombatAndQuestTargets()
 	lastQuestInteract = 0
 	if state.autoQuest and not state.npcFarm then
 		state.npcFarm = true
@@ -1545,7 +1554,7 @@ questIslandBtn = addBtn(farmPage, getQuestIslandLabel(), Color3.fromRGB(52, 74, 
 	if #islands > 0 then
 		state.questIslandIdx = ((state.questIslandIdx or 1) % #islands) + 1
 		state.islandIdx = state.questIslandIdx
-		targetNpcModel = nil
+		resetCombatAndQuestTargets()
 		lastQuestInteract = 0
 		syncModeButtons()
 		saveState()
@@ -1554,7 +1563,7 @@ end)
 
 chestFarmBtn = addBtn(farmPage, state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF", state.chestFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 4, function()
 	state.chestFarm = not state.chestFarm
-	targetNpcModel = nil
+	resetCombatAndQuestTargets()
 	activeChestInst = nil
 	islandHopIdx = nil
 	if state.chestFarm then
@@ -1564,11 +1573,9 @@ chestFarmBtn = addBtn(farmPage, state.chestFarm and "Chest Farm: ON" or "Chest F
 		if #chestList == 0 then
 			scanWorldChunked()
 		end
-	else
-		if not (state.npcFarm or state.fruitTp or state.flyToIsland) then
-			flyGoalPos = nil
-			flyLookAt = nil
-		end
+	elseif not (state.npcFarm or state.fruitTp or state.flyToIsland) then
+		flyGoalPos = nil
+		flyLookAt = nil
 	end
 	syncModeButtons()
 	saveState()
@@ -1612,7 +1619,7 @@ Instance.new("UICorner", filterBox).CornerRadius = UDim.new(0, 6)
 
 table.insert(connections, filterBox.FocusLost:Connect(function()
 	state.npcFilter = filterBox.Text or ""
-	targetNpcModel = nil
+	resetCombatAndQuestTargets()
 	saveState()
 end))
 
@@ -1634,7 +1641,7 @@ fruitTpBtn = addBtn(fruitsPage, state.fruitTp and "FruitTP: ON" or "FruitTP: OFF
 		state.chestFarm = false
 		state.npcFarm = false
 		state.flyToIsland = false
-		targetNpcModel = nil
+		resetCombatAndQuestTargets()
 		activeChestInst = nil
 		islandHopIdx = nil
 	elseif not (state.chestFarm or state.npcFarm or state.flyToIsland) then
@@ -1700,7 +1707,7 @@ local function refreshSeaAndIslandUI(autoDetect)
 				state.islandIdx = idx
 				state.questIslandIdx = idx
 				islandHopIdx = idx
-				targetNpcModel = nil
+				resetCombatAndQuestTargets()
 				for i2, b2 in ipairs(islandItemButtons) do
 					local sel2 = (i2 == state.islandIdx)
 					b2.BackgroundColor3 = sel2 and Color3.fromRGB(55, 110, 175) or Color3.fromRGB(36, 40, 52)
@@ -1719,7 +1726,7 @@ for sNum = 1, 3 do
 		state.islandIdx = 1
 		state.questIslandIdx = 1
 		islandHopIdx = 1
-		targetNpcModel = nil
+		resetCombatAndQuestTargets()
 		refreshSeaAndIslandUI(false)
 		saveState()
 	end)
@@ -1731,7 +1738,7 @@ flyIslandBtn = addBtn(tpPage, state.flyToIsland and "Fly To Island: ON" or "Fly 
 		state.chestFarm = false
 		state.npcFarm = false
 		state.fruitTp = false
-		targetNpcModel = nil
+		resetCombatAndQuestTargets()
 		activeChestInst = nil
 		islandHopIdx = nil
 	elseif not (state.chestFarm or state.npcFarm or state.fruitTp) then
@@ -1865,7 +1872,9 @@ end))
 
 table.insert(connections, player.CharacterAdded:Connect(function()
 	if running then
-		targetNpcModel = nil
+		resetCombatAndQuestTargets()
+		lastQuestInteract = 0
+		lastAttack = 0
 		flyGoalPos = nil
 		flyLookAt = nil
 		task.defer(function()
@@ -1948,22 +1957,27 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 
 	local activeNpcHrp = nil
 	local activeChestPart = nil
-	local questGoalPos = nil
-	local questPrompt = nil
+	local questIsl = (state.npcFarm and state.autoQuest) and getSelectedQuestIsland() or nil
 
 	if now - lastTargetPick >= 0.06 then
 		lastTargetPick = now
 
 		if state.flyToIsland then
+			activeQuestGoalPos = nil
+			activeQuestPrompt = nil
 			local islands = getCurrentIslands()
 			local isl = islands[state.islandIdx]
 			flyGoalPos = isl and isl.pos or nil
 			flyLookAt = isl and (isl.pos + Vector3.new(0, 0, -10)) or nil
 		elseif state.fruitTp then
+			activeQuestGoalPos = nil
+			activeQuestPrompt = nil
 			local fPart = findFruitTarget()
 			flyGoalPos = fPart and (fPart.Position + Vector3.new(0, 2.5, 0)) or nil
 			flyLookAt = fPart and fPart.Position or nil
 		elseif state.chestFarm then
+			activeQuestGoalPos = nil
+			activeQuestPrompt = nil
 			local cInst, cPart, nextIsl = findNearestChest(now)
 			if cInst and cPart then
 				activeChestPart = cPart
@@ -1977,17 +1991,20 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 				flyLookAt = nil
 			end
 		elseif state.npcFarm then
-			local questIsl = state.autoQuest and getSelectedQuestIsland() or nil
-			local needQuest = state.autoQuest and questIsl and (not hasActiveQuestGui())
+			local needQuest = questIsl and (not hasActiveQuestGui())
 
 			if needQuest then
-				questGoalPos, questPrompt = findQuestGiverTarget(questIsl)
-				if questGoalPos then
-					flyGoalPos = questGoalPos
-					flyLookAt = questGoalPos
+				targetNpcModel = nil
+				activeQuestGoalPos, activeQuestPrompt = findQuestGiverTarget(questIsl)
+				if activeQuestGoalPos then
+					flyGoalPos = activeQuestGoalPos
+					flyLookAt = activeQuestGoalPos
 				end
 			else
-				local okCur, _, curHrp = isValidAliveNpc(targetNpcModel)
+				activeQuestGoalPos = nil
+				activeQuestPrompt = nil
+
+				local okCur, _, curHrp = isValidAliveNpc(targetNpcModel, questIsl)
 				if not okCur or (now - targetNpcAssignedAt > 35) then
 					local pickedNpc, nearestHrp = getNearestNPC(questIsl)
 					targetNpcModel = pickedNpc
@@ -1995,13 +2012,6 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 					activeNpcHrp = nearestHrp
 				else
 					activeNpcHrp = curHrp
-				end
-
-				if not activeNpcHrp then
-					local pickedNpc, pickedHrp = getNearestNPC(questIsl)
-					targetNpcModel = pickedNpc
-					targetNpcAssignedAt = now
-					activeNpcHrp = pickedHrp
 				end
 
 				if activeNpcHrp then
@@ -2015,11 +2025,14 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 					flyLookAt = nil
 				end
 			end
+		else
+			activeQuestGoalPos = nil
+			activeQuestPrompt = nil
 		end
 	end
 
-	if state.npcFarm and not questGoalPos and not activeNpcHrp and targetNpcModel then
-		local okNpc, _, hrp = isValidAliveNpc(targetNpcModel)
+	if state.npcFarm and not activeQuestGoalPos and not activeNpcHrp and targetNpcModel then
+		local okNpc, _, hrp = isValidAliveNpc(targetNpcModel, questIsl)
 		if okNpc and hrp then
 			activeNpcHrp = hrp
 			flyGoalPos = hrp.Position + Vector3.new(0, 7, 0)
@@ -2051,10 +2064,10 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 			end
 		end
 
-		if state.npcFarm and questGoalPos and (questGoalPos - root.Position).Magnitude <= 14 then
+		if state.npcFarm and activeQuestGoalPos and (activeQuestGoalPos - root.Position).Magnitude <= 14 then
 			if now - lastQuestInteract >= 1.5 then
 				lastQuestInteract = now
-				triggerQuestInteract(root, questPrompt)
+				triggerQuestInteract(root, activeQuestPrompt)
 			end
 		end
 
@@ -2068,7 +2081,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 		if state.npcFarm and targetNpcModel and activeNpcHrp and (activeNpcHrp.Position - root.Position).Magnitude <= 15 then
 			if now - lastAttack >= state.attackCooldown then
 				lastAttack = now
-				attackNPC(targetNpcModel)
+				attackNPC(targetNpcModel, questIsl)
 			end
 		end
 	end
