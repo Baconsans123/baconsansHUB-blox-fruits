@@ -1,4 +1,4 @@
--- Blox Fruits Fast Hit + Wide Radius (No Camera Lock) + Dark Blue/Purple Gradient UI (Luau)
+-- Blox Fruits Fast Hit (No Pull, No Camera Lock) + Dark Blue/Purple Gradient UI (Luau)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
@@ -8,13 +8,11 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local LocalPlayer = Players.LocalPlayer
 
 local Config = {
-	FastAura = false,       -- Быстрый удар + работа по большому радиусу
+	FastAura = false,       -- Быстрый удар
 	AutoSkill = false,      -- Авто-скиллы Z/X/C/V
-	PullEnemies = true,     -- Стягивать врагов в радиусе перед собой (чтобы бить всех в радиусе)
-	Radius = 120,           -- Большой радиус захвата в студах
-	PullDistance = 8,       -- Насколько близко подтягивать мобов к себе
+	Radius = 120,           -- Радиус проверки в студах
 	BurstClicks = 3,        -- Сколько кликов/активаций делать за один тик
-	SkillDelay = 0.08,      -- Быстрый перебор скиллов
+	SkillDelay = 0.08,      -- Задержка между скиллами
 	Skills = { "Z", "X", "C", "V" }
 }
 
@@ -32,6 +30,23 @@ local function getCharacter()
 	local hrp = char:FindFirstChild("HumanoidRootPart")
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	return char, hrp, hum
+end
+
+local function hasEnemyInRadius(hrp, radius)
+	local enemiesFolder = workspace:FindFirstChild("Enemies")
+	if not enemiesFolder then return true end
+
+	for _, enemy in ipairs(enemiesFolder:GetChildren()) do
+		local eHRP = enemy:FindFirstChild("HumanoidRootPart")
+		local eHum = enemy:FindFirstChildOfClass("Humanoid")
+		if eHRP and eHum and eHum.Health > 0 then
+			if (hrp.Position - eHRP.Position).Magnitude <= radius then
+				return true
+			end
+		end
+	end
+
+	return false
 end
 
 local function ensureEquippedTool(char, hum)
@@ -52,35 +67,6 @@ local function ensureEquippedTool(char, hum)
 	end
 
 	return nil
-end
-
--- Стягивает живых мобов в заданном радиусе в точку перед игроком
-local function pullEnemiesInRadius(hrp, radius, pullDist)
-	local enemiesFolder = workspace:FindFirstChild("Enemies")
-	if not enemiesFolder then return 0 end
-
-	local count = 0
-	local frontPos = hrp.Position + (hrp.CFrame.LookVector * pullDist)
-
-	for _, enemy in ipairs(enemiesFolder:GetChildren()) do
-		local eHRP = enemy:FindFirstChild("HumanoidRootPart")
-		local eHum = enemy:FindFirstChildOfClass("Humanoid")
-
-		if eHRP and eHum and eHum.Health > 0 then
-			local dist = (hrp.Position - eHRP.Position).Magnitude
-			if dist <= radius then
-				pcall(function()
-					eHRP.CanCollide = false
-					eHRP.AssemblyLinearVelocity = Vector3.zero
-					eHRP.AssemblyAngularVelocity = Vector3.zero
-					eHRP.CFrame = CFrame.new(frontPos + Vector3.new((count % 3 - 1) * 1.5, 0, math.floor(count / 3) * 1.5))
-				end)
-				count += 1
-			end
-		end
-	end
-
-	return count
 end
 
 local function pressSkillKey(keyName)
@@ -128,7 +114,7 @@ local function createUI()
 	local old = pg:FindFirstChild("BF_WideFastHub")
 	if old then old:Destroy() end
 
-	local expandedSize = UDim2.fromOffset(284, 268)
+	local expandedSize = UDim2.fromOffset(284, 224)
 	local collapsedSize = UDim2.fromOffset(284, 46)
 
 	local gui = Instance.new("ScreenGui")
@@ -177,7 +163,7 @@ local function createUI()
 	title.Size = UDim2.new(1, -104, 1, 0)
 	title.Position = UDim2.fromOffset(30, 0)
 	title.BackgroundTransparency = 1
-	title.Text = "WIDE FAST HIT  •  BF"
+	title.Text = "FAST HIT  •  BF"
 	title.TextColor3 = Color3.fromRGB(238, 242, 255)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 13
@@ -239,7 +225,6 @@ local function createUI()
 		ScriptClosed = true
 		Config.FastAura = false
 		Config.AutoSkill = false
-		Config.PullEnemies = false
 		local tween = TweenService:Create(
 			frame,
 			TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
@@ -253,7 +238,7 @@ local function createUI()
 
 	local function makeToggle(labelText, yPos, initial, onToggle)
 		local btn = Instance.new("TextButton")
-		btn.Size = UDim2.new(1, 0, 0, 36)
+		btn.Size = UDim2.new(1, 0, 0, 38)
 		btn.Position = UDim2.fromOffset(0, yPos)
 		btn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 		btn.Text = ""
@@ -311,12 +296,11 @@ local function createUI()
 	end
 
 	makeToggle("Fast Hit Aura", 0, Config.FastAura, function(v) Config.FastAura = v end)
-	makeToggle("Pull All in Radius", 42, Config.PullEnemies, function(v) Config.PullEnemies = v end)
-	makeToggle("Auto Skill (Z/X/C/V)", 84, Config.AutoSkill, function(v) Config.AutoSkill = v end)
+	makeToggle("Auto Skill (Z/X/C/V)", 46, Config.AutoSkill, function(v) Config.AutoSkill = v end)
 
 	local radiusBox = Instance.new("TextBox")
-	radiusBox.Size = UDim2.new(1, 0, 0, 32)
-	radiusBox.Position = UDim2.fromOffset(0, 128)
+	radiusBox.Size = UDim2.new(1, 0, 0, 34)
+	radiusBox.Position = UDim2.fromOffset(0, 94)
 	radiusBox.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
 	radiusBox.Text = "Radius: " .. tostring(Config.Radius) .. " studs"
 	radiusBox.TextColor3 = Color3.fromRGB(214, 224, 255)
@@ -343,7 +327,6 @@ end
 
 createUI()
 
--- Быстрый удар и стягивание мобов в радиусе без блокировки камеры
 local lastHitTick = 0
 RunService.Heartbeat:Connect(function()
 	if ScriptClosed or not Config.FastAura then return end
@@ -355,20 +338,17 @@ RunService.Heartbeat:Connect(function()
 	local char, hrp, hum = getCharacter()
 	if not hrp or not hum or hum.Health <= 0 then return end
 
-	if Config.PullEnemies then
-		pullEnemiesInRadius(hrp, Config.Radius, Config.PullDistance)
+	if hasEnemyInRadius(hrp, Config.Radius) then
+		rapidHit(char, hum)
 	end
-
-	rapidHit(char, hum)
 end)
 
--- Быстрое прожатие скиллов
 task.spawn(function()
 	while not ScriptClosed do
 		if Config.FastAura and Config.AutoSkill then
 			local ok, err = pcall(function()
 				local char, hrp, hum = getCharacter()
-				if hrp and hum and hum.Health > 0 then
+				if hrp and hum and hum.Health > 0 and hasEnemyInRadius(hrp, Config.Radius) then
 					ensureEquippedTool(char, hum)
 					for _, key in ipairs(Config.Skills) do
 						if ScriptClosed or not Config.FastAura or not Config.AutoSkill then break end
