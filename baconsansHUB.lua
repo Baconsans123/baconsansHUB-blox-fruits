@@ -132,8 +132,14 @@ local WEAPON_MODES = { "Auto", "Melee", "Sword", "Fruit", "Gun" }
 
 local CHEST_COLLECT_RADIUS = 14
 local CHEST_APPROACH_OFFSET = Vector3.new(0, 3.2, 0)
-local ISLAND_CHEST_RADIUS = 950
+local ISLAND_CHEST_RADIUS = 900
+local ISLAND_HOP_TIMEOUT = 10
 local QUEST_AREA_RADIUS = 1100
+local ENEMY_SAFE_HEIGHT = 14
+local ENEMY_ATTACK_RADIUS = 21.5
+local NPC_CACHE_TTL = 0.45
+local QUEST_CACHE_TTL = 0.75
+local QUEST_RETRY_INTERVAL = 4.0
 
 local state = {
 	espFruits = true,
@@ -264,21 +270,51 @@ local targetNpcModel = nil
 local targetNpcAssignedAt = 0
 local activeQuestGoalPos = nil
 local activeQuestPrompt = nil
+local lastQuestTakenAt = -999
 local lastAttack = 0
 local lastQuestInteract = 0
 local noclipActiveLastTick = false
+
+local cachedNpcList = {}
+local cachedNpcAt = 0
+local cachedNpcFilterKey = ""
+local cachedNpcIslandKey = ""
+
+local cachedQuestPos = nil
+local cachedQuestPrompt = nil
+local cachedQuestAt = 0
+local cachedQuestKey = ""
+
+local cachedPromptEntries = {}
+local cachedPromptsAt = 0
 
 local chestList = {}
 local chestCooldowns = {}
 local activeChestInst = nil
 local activeChestClaimedAt = 0
-local islandHopIdx = nil
+local routeIslandIdx = nil
+local routeIslandStartedAt = 0
+
+local function invalidateCaches()
+	cachedNpcAt = 0
+	cachedQuestAt = 0
+	cachedPromptsAt = 0
+end
 
 local function resetCombatAndQuestTargets()
 	targetNpcModel = nil
 	targetNpcAssignedAt = 0
 	activeQuestGoalPos = nil
 	activeQuestPrompt = nil
+	lastQuestTakenAt = -999
+	invalidateCaches()
+end
+
+local function resetChestRoute()
+	activeChestInst = nil
+	activeChestClaimedAt = 0
+	routeIslandIdx = nil
+	routeIslandStartedAt = 0
 end
 
 local function getActiveSeaNumber()
@@ -371,7 +407,7 @@ end
 
 local function markChestProcessed(inst, now, duration)
 	if inst then
-		chestCooldowns[inst] = now + (duration or 12)
+		chestCooldowns[inst] = now + (duration or 18)
 	end
 	if activeChestInst == inst then
 		activeChestInst = nil
@@ -415,13 +451,29 @@ local function triggerChestCollect(chestInst, root)
 	end
 end
 
-local function findNearestChest(now)
+local function advanceChestRoute(islands, now, fromIndex)
+	if not islands or #islands == 0 then return nil end
+	local baseIdx = fromIndex or routeIslandIdx or 1
+	local nextIdx = (baseIdx % #islands) + 1
+	routeIslandIdx = nextIdx
+	routeIslandStartedAt = now
+	state.islandIdx = nextIdx
+	return islands[nextIdx]
+end
+
+local function findNextChestOrRouteIsland(now)
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not root then return nil, nil, nil end
 
+	local islands = getCurrentIslands()
+	if not routeIslandIdx or routeIslandIdx < 1 or routeIslandIdx > #islands then
+		routeIslandIdx = findClosestIslandIndex(root.Position, islands)
+		routeIslandStartedAt = now
+	end
+
 	if activeChestInst then
-		local valid = isChest(activeChestInst) and not isChestOnCooldown(activeChestInst, now) and (now - activeChestClaimedAt < 10)
+		local valid = isChest(activeChestInst) and not isChestOnCooldown(activeChestInst, now) and (now - activeChestClaimedAt < 7)
 		if valid then
 			local p = getAnchor(activeChestInst)
 			if p then
@@ -432,9 +484,14 @@ local function findNearestChest(now)
 		activeChestClaimedAt = 0
 	end
 
-	local bestInst = nil
-	local bestPart = nil
-	local bestDist = math.huge
+	local curIsl = islands[routeIslandIdx]
+	if curIsl and (now - routeIslandStartedAt) >= ISLAND_HOP_TIMEOUT then
+		return nil, nil, advanceChestRoute(islands, now, routeIslandIdx)
+	end
+
+	local bestIslandChestInst = nil
+	local bestIslandChestPart = nil
+	local bestIslandDist = math.huge
 
 	for i = #chestList, 1, -1 do
 		local obj = chestList[i]
@@ -443,50 +500,27 @@ local function findNearestChest(now)
 		elseif not isChestOnCooldown(obj, now) then
 			local p = getAnchor(obj)
 			if p then
-				local d = (p.Position - root.Position).Magnitude
-				if d < bestDist then
-					bestDist = d
-					bestInst = obj
-					bestPart = p
+				local inCurIsland = curIsl and ((p.Position - curIsl.pos).Magnitude <= ISLAND_CHEST_RADIUS)
+				if inCurIsland then
+					local d = (p.Position - root.Position).Magnitude
+					if d < bestIslandDist then
+						bestIslandDist = d
+						bestIslandChestInst = obj
+						bestIslandChestPart = p
+					end
 				end
 			end
 		end
 	end
 
-	if bestInst and bestPart then
-		activeChestInst = bestInst
+	if bestIslandChestInst and bestIslandChestPart then
+		activeChestInst = bestIslandChestInst
 		activeChestClaimedAt = now
-		return bestInst, bestPart, nil
+		return bestIslandChestInst, bestIslandChestPart, nil
 	end
 
-	local islands = getCurrentIslands()
-	if #islands == 0 then
-		return nil, nil, nil
-	end
-
-	if not islandHopIdx or islandHopIdx < 1 or islandHopIdx > #islands then
-		islandHopIdx = findClosestIslandIndex(root.Position, islands)
-	end
-
-	local curIsl = islands[islandHopIdx]
-	local hasChestOnCurrentIsland = false
-	for _, obj in ipairs(chestList) do
-		if isChest(obj) and not isChestOnCooldown(obj, now) then
-			local p = getAnchor(obj)
-			if p and curIsl and (p.Position - curIsl.pos).Magnitude <= ISLAND_CHEST_RADIUS then
-				hasChestOnCurrentIsland = true
-				break
-			end
-		end
-	end
-
-	if not hasChestOnCurrentIsland then
-		islandHopIdx = (islandHopIdx % #islands) + 1
-		state.islandIdx = islandHopIdx
-	end
-
-	local nextIsl = islands[islandHopIdx]
-	return nil, nil, nextIsl
+	-- На текущем острове сундуки кончились — переходим по маршруту на следующий остров
+	return nil, nil, advanceChestRoute(islands, now, routeIslandIdx)
 end
 
 local function isFruit(inst)
@@ -679,16 +713,19 @@ local function isValidAliveNpc(model, nearIsland)
 	return true, hum, hrp
 end
 
-local function hasActiveQuestGui()
+local function hasActiveQuestState(now)
+	if (now - lastQuestTakenAt) < QUEST_RETRY_INTERVAL then
+		return true
+	end
 	local ok, active = pcall(function()
 		for _, g in ipairs(playerGui:GetChildren()) do
 			if g:IsA("ScreenGui") and g.Name ~= HUB_NAME .. "_Gui" and g.Enabled then
 				local n = string.lower(g.Name)
 				if string.find(n, "quest", 1, true) then
 					for _, obj in ipairs(g:GetDescendants()) do
-						if obj:IsA("Frame") and obj.Visible then
+						if (obj:IsA("Frame") or obj:IsA("TextLabel")) and obj.Visible then
 							local fName = string.lower(obj.Name)
-							if string.find(fName, "quest", 1, true) or string.find(fName, "tracker", 1, true) or string.find(fName, "active", 1, true) then
+							if string.find(fName, "quest", 1, true) or string.find(fName, "tracker", 1, true) or string.find(fName, "active", 1, true) or string.find(fName, "progress", 1, true) then
 								return true
 							end
 						end
@@ -701,80 +738,131 @@ local function hasActiveQuestGui()
 	return ok and active or false
 end
 
-local function findQuestGiverTarget(questIsland)
-	if not questIsland then return nil, nil end
-	local anchorPos = questIsland.questPos or questIsland.pos
-	local bestPos = nil
-	local bestPrompt = nil
-	local bestDist = math.huge
-
+local function refreshPromptCache(now)
+	if (now - cachedPromptsAt) < QUEST_CACHE_TTL then
+		return cachedPromptEntries
+	end
+	local list = {}
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj:IsA("ProximityPrompt") and obj.Enabled then
 			local parent = obj.Parent
 			local part = parent and (parent:IsA("BasePart") and parent or getAnchor(parent))
 			if part then
-				local fromQuest = (part.Position - anchorPos).Magnitude
-				if fromQuest <= QUEST_AREA_RADIUS then
-					local pName = string.lower(parent and parent.Name or "")
-					local mName = string.lower(parent and parent.Parent and parent.Parent.Name or "")
-					if string.find(pName, "quest", 1, true) or string.find(mName, "quest", 1, true) or string.find(pName, "npc", 1, true) or string.find(mName, "npc", 1, true) or fromQuest < 120 then
-						if fromQuest < bestDist then
+				local pName = string.lower(parent and parent.Name or "")
+				local mName = string.lower(parent and parent.Parent and parent.Parent.Name or "")
+				table.insert(list, {
+					prompt = obj,
+					pos = part.Position,
+					pName = pName,
+					mName = mName,
+				})
+			end
+		end
+	end
+	cachedPromptEntries = list
+	cachedPromptsAt = now
+	return cachedPromptEntries
+end
+
+local function refreshQuestTargetCache(questIsland, now)
+	if not questIsland then return nil, nil end
+	local anchorPos = questIsland.questPos or questIsland.pos
+	local key = tostring(questIsland.name) .. "|" .. tostring(anchorPos)
+	if cachedQuestKey == key and (now - cachedQuestAt) < QUEST_CACHE_TTL then
+		return cachedQuestPos, cachedQuestPrompt
+	end
+
+	local bestPos = nil
+	local bestPrompt = nil
+	local bestDist = math.huge
+
+	for _, entry in ipairs(refreshPromptCache(now)) do
+		local fromQuest = (entry.pos - anchorPos).Magnitude
+		if fromQuest <= QUEST_AREA_RADIUS then
+			if string.find(entry.pName, "quest", 1, true)
+				or string.find(entry.mName, "quest", 1, true)
+				or string.find(entry.pName, "npc", 1, true)
+				or string.find(entry.mName, "npc", 1, true)
+				or fromQuest < 140
+			then
+				if fromQuest < bestDist then
+					bestDist = fromQuest
+					bestPos = entry.pos + Vector3.new(0, 3.5, 0)
+					bestPrompt = entry.prompt
+				end
+			end
+		end
+	end
+
+	if not bestPos then
+		for _, obj in ipairs(Workspace:GetChildren()) do
+			if obj:IsA("Model") and not Players:GetPlayerFromCharacter(obj) and not isHostileNpc(obj) then
+				local n = string.lower(obj.Name)
+				if string.find(n, "quest", 1, true) or string.find(n, "giver", 1, true) then
+					local hrp = getAnchor(obj)
+					if hrp then
+						local fromQuest = (hrp.Position - anchorPos).Magnitude
+						if fromQuest <= QUEST_AREA_RADIUS and fromQuest < bestDist then
 							bestDist = fromQuest
-							bestPos = part.Position + Vector3.new(0, 3, 0)
-							bestPrompt = obj
+							bestPos = hrp.Position + Vector3.new(0, 3.5, 0)
+							bestPrompt = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
 						end
 					end
 				end
 			end
-		elseif obj:IsA("Model") and not Players:GetPlayerFromCharacter(obj) and not isHostileNpc(obj) then
-			local n = string.lower(obj.Name)
-			if string.find(n, "quest", 1, true) or string.find(n, "giver", 1, true) then
-				local hrp = getAnchor(obj)
-				if hrp then
-					local fromQuest = (hrp.Position - anchorPos).Magnitude
-					if fromQuest <= QUEST_AREA_RADIUS and fromQuest < bestDist then
-						bestDist = fromQuest
-						bestPos = hrp.Position + Vector3.new(0, 3, 0)
-						bestPrompt = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
-					end
-				end
-			end
 		end
 	end
 
-	return bestPos or (anchorPos + Vector3.new(0, 3, 0)), bestPrompt
+	cachedQuestKey = key
+	cachedQuestAt = now
+	cachedQuestPos = bestPos or (anchorPos + Vector3.new(0, 3.5, 0))
+	cachedQuestPrompt = bestPrompt
+	return cachedQuestPos, cachedQuestPrompt
 end
 
-local function triggerQuestInteract(root, prompt)
-	if not root then return end
-	if prompt and prompt:IsA("ProximityPrompt") and prompt.Enabled then
-		if type(fireproximityprompt) == "function" then
-			pcall(fireproximityprompt, prompt)
-		else
-			pcall(function()
-				prompt:InputHoldBegin()
-				task.delay(0.04, function()
-					pcall(function()
-						prompt:InputHoldEnd()
-					end)
+local function fireSinglePrompt(prompt)
+	if not prompt or not prompt.Parent or not prompt:IsA("ProximityPrompt") or not prompt.Enabled then
+		return
+	end
+	if type(fireproximityprompt) == "function" then
+		pcall(fireproximityprompt, prompt)
+	else
+		pcall(function()
+			prompt:InputHoldBegin()
+			task.delay(0.04, function()
+				pcall(function()
+					prompt:InputHoldEnd()
 				end)
 			end)
-		end
-	end
-
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if obj:IsA("ProximityPrompt") and obj.Enabled then
-			local part = obj.Parent and (obj.Parent:IsA("BasePart") and obj.Parent or getAnchor(obj.Parent))
-			if part and (part.Position - root.Position).Magnitude <= 14 then
-				if type(fireproximityprompt) == "function" then
-					pcall(fireproximityprompt, obj)
-				end
-			end
-		end
+		end)
 	end
 end
 
-local function getNPCs(nearIsland)
+local function triggerQuestInteract(root, prompt, now)
+	if not root then return end
+	fireSinglePrompt(prompt)
+
+	local prompts = refreshPromptCache(now)
+	for i = #prompts, 1, -1 do
+		local item = prompts[i]
+		local pr = item.prompt
+		if not pr or not pr.Parent or not pr.Enabled then
+			table.remove(prompts, i)
+		elseif (item.pos - root.Position).Magnitude <= 16 then
+			fireSinglePrompt(pr)
+		end
+	end
+
+	lastQuestTakenAt = now
+end
+
+local function getNPCs(nearIsland, now)
+	local filterKey = string.lower(string.gsub(state.npcFilter or "", "^%s*(.-)%s*$", "%1"))
+	local islKey = nearIsland and (tostring(nearIsland.name) .. "|" .. tostring(nearIsland.pos)) or "ALL"
+	if cachedNpcFilterKey == filterKey and cachedNpcIslandKey == islKey and (now - cachedNpcAt) < NPC_CACHE_TTL then
+		return cachedNpcList
+	end
+
 	local npcs = {}
 	for _, obj in ipairs(Workspace:GetDescendants()) do
 		if obj:IsA("Humanoid") and obj.Health > 0 then
@@ -782,21 +870,22 @@ local function getNPCs(nearIsland)
 			if model and model:IsA("Model") and not Players:GetPlayerFromCharacter(model) and isHostileNpc(model) and matchesNpcFilter(model) then
 				local npcRoot = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
 				if npcRoot then
-					if nearIsland then
-						if (npcRoot.Position - nearIsland.pos).Magnitude <= QUEST_AREA_RADIUS then
-							table.insert(npcs, model)
-						end
-					else
+					if not nearIsland or (npcRoot.Position - nearIsland.pos).Magnitude <= QUEST_AREA_RADIUS then
 						table.insert(npcs, model)
 					end
 				end
 			end
 		end
 	end
+
+	cachedNpcFilterKey = filterKey
+	cachedNpcIslandKey = islKey
+	cachedNpcAt = now
+	cachedNpcList = npcs
 	return npcs
 end
 
-local function getNearestNPC(nearIsland)
+local function getNearestNPC(nearIsland, now)
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not root then return nil, nil end
@@ -805,9 +894,9 @@ local function getNearestNPC(nearIsland)
 	local nearestHrp = nil
 	local shortest = math.huge
 
-	for _, npc in ipairs(getNPCs(nearIsland)) do
-		local npcRoot = npc:FindFirstChild("HumanoidRootPart") or npc.PrimaryPart
-		if npcRoot then
+	for _, npc in ipairs(getNPCs(nearIsland, now)) do
+		local okNpc, _, npcRoot = isValidAliveNpc(npc, nearIsland)
+		if okNpc and npcRoot then
 			local distance = (root.Position - npcRoot.Position).Magnitude
 			if distance < shortest then
 				shortest = distance
@@ -1163,8 +1252,7 @@ local function destroyHub()
 	flyGoalPos = nil
 	flyLookAt = nil
 	resetCombatAndQuestTargets()
-	activeChestInst = nil
-	islandHopIdx = nil
+	resetChestRoute()
 
 	for _, conn in ipairs(connections) do
 		pcall(function()
@@ -1524,8 +1612,7 @@ npcFarmBtn = addBtn(farmPage, state.npcFarm and "AUTO FARM: ON" or "AUTO FARM: O
 		state.chestFarm = false
 		state.fruitTp = false
 		state.flyToIsland = false
-		activeChestInst = nil
-		islandHopIdx = nil
+		resetChestRoute()
 	elseif not (state.chestFarm or state.fruitTp or state.flyToIsland) then
 		flyGoalPos = nil
 		flyLookAt = nil
@@ -1543,7 +1630,7 @@ autoQuestBtn = addBtn(farmPage, state.autoQuest and "Auto Quest: ON" or "Auto Qu
 		state.chestFarm = false
 		state.fruitTp = false
 		state.flyToIsland = false
-		activeChestInst = nil
+		resetChestRoute()
 	end
 	syncModeButtons()
 	saveState()
@@ -1564,12 +1651,12 @@ end)
 chestFarmBtn = addBtn(farmPage, state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF", state.chestFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48), 4, function()
 	state.chestFarm = not state.chestFarm
 	resetCombatAndQuestTargets()
-	activeChestInst = nil
-	islandHopIdx = nil
+	resetChestRoute()
 	if state.chestFarm then
 		state.npcFarm = false
 		state.fruitTp = false
 		state.flyToIsland = false
+		routeIslandStartedAt = os.clock()
 		if #chestList == 0 then
 			scanWorldChunked()
 		end
@@ -1642,8 +1729,7 @@ fruitTpBtn = addBtn(fruitsPage, state.fruitTp and "FruitTP: ON" or "FruitTP: OFF
 		state.npcFarm = false
 		state.flyToIsland = false
 		resetCombatAndQuestTargets()
-		activeChestInst = nil
-		islandHopIdx = nil
+		resetChestRoute()
 	elseif not (state.chestFarm or state.npcFarm or state.flyToIsland) then
 		flyGoalPos = nil
 		flyLookAt = nil
@@ -1706,7 +1792,8 @@ local function refreshSeaAndIslandUI(autoDetect)
 			table.insert(connections, itemBtn.MouseButton1Click:Connect(function()
 				state.islandIdx = idx
 				state.questIslandIdx = idx
-				islandHopIdx = idx
+				routeIslandIdx = idx
+				routeIslandStartedAt = os.clock()
 				resetCombatAndQuestTargets()
 				for i2, b2 in ipairs(islandItemButtons) do
 					local sel2 = (i2 == state.islandIdx)
@@ -1725,7 +1812,8 @@ for sNum = 1, 3 do
 		state.detectedSea = sNum
 		state.islandIdx = 1
 		state.questIslandIdx = 1
-		islandHopIdx = 1
+		routeIslandIdx = 1
+		routeIslandStartedAt = os.clock()
 		resetCombatAndQuestTargets()
 		refreshSeaAndIslandUI(false)
 		saveState()
@@ -1739,8 +1827,7 @@ flyIslandBtn = addBtn(tpPage, state.flyToIsland and "Fly To Island: ON" or "Fly 
 		state.npcFarm = false
 		state.fruitTp = false
 		resetCombatAndQuestTargets()
-		activeChestInst = nil
-		islandHopIdx = nil
+		resetChestRoute()
 	elseif not (state.chestFarm or state.npcFarm or state.fruitTp) then
 		flyGoalPos = nil
 		flyLookAt = nil
@@ -1897,6 +1984,8 @@ table.insert(connections, Workspace.DescendantAdded:Connect(function(obj)
 				registerCandidate(obj)
 			end
 		end)
+	elseif obj:IsA("ProximityPrompt") or obj:IsA("Humanoid") then
+		invalidateCaches()
 	end
 end))
 
@@ -1911,6 +2000,9 @@ table.insert(connections, Workspace.DescendantRemoving:Connect(function(obj)
 	end
 	if espCache[obj] then
 		clearEsp(obj)
+	end
+	if obj:IsA("ProximityPrompt") or obj:IsA("Humanoid") then
+		invalidateCaches()
 	end
 end))
 
@@ -1940,6 +2032,7 @@ end))
 local lastTargetPick = 0
 local lastEspTick = 0
 local espInterval = mobile and 0.14 or 0.08
+local targetPickInterval = mobile and 0.10 or 0.07
 
 table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 	if not running then return end
@@ -1959,7 +2052,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 	local activeChestPart = nil
 	local questIsl = (state.npcFarm and state.autoQuest) and getSelectedQuestIsland() or nil
 
-	if now - lastTargetPick >= 0.06 then
+	if now - lastTargetPick >= targetPickInterval then
 		lastTargetPick = now
 
 		if state.flyToIsland then
@@ -1978,24 +2071,24 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 		elseif state.chestFarm then
 			activeQuestGoalPos = nil
 			activeQuestPrompt = nil
-			local cInst, cPart, nextIsl = findNearestChest(now)
+			local cInst, cPart, nextIsl = findNextChestOrRouteIsland(now)
 			if cInst and cPart then
 				activeChestPart = cPart
 				flyGoalPos = cPart.Position + CHEST_APPROACH_OFFSET
 				flyLookAt = cPart.Position
 			elseif nextIsl then
-				flyGoalPos = nextIsl.pos + Vector3.new(0, 12, 0)
+				flyGoalPos = nextIsl.pos + Vector3.new(0, 14, 0)
 				flyLookAt = nextIsl.pos
 			else
 				flyGoalPos = nil
 				flyLookAt = nil
 			end
 		elseif state.npcFarm then
-			local needQuest = questIsl and (not hasActiveQuestGui())
+			local needQuest = questIsl and (not hasActiveQuestState(now))
 
 			if needQuest then
 				targetNpcModel = nil
-				activeQuestGoalPos, activeQuestPrompt = findQuestGiverTarget(questIsl)
+				activeQuestGoalPos, activeQuestPrompt = refreshQuestTargetCache(questIsl, now)
 				if activeQuestGoalPos then
 					flyGoalPos = activeQuestGoalPos
 					flyLookAt = activeQuestGoalPos
@@ -2006,7 +2099,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 
 				local okCur, _, curHrp = isValidAliveNpc(targetNpcModel, questIsl)
 				if not okCur or (now - targetNpcAssignedAt > 35) then
-					local pickedNpc, nearestHrp = getNearestNPC(questIsl)
+					local pickedNpc, nearestHrp = getNearestNPC(questIsl, now)
 					targetNpcModel = pickedNpc
 					targetNpcAssignedAt = now
 					activeNpcHrp = nearestHrp
@@ -2015,10 +2108,10 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 				end
 
 				if activeNpcHrp then
-					flyGoalPos = activeNpcHrp.Position + Vector3.new(0, 7, 0)
+					flyGoalPos = activeNpcHrp.Position + Vector3.new(0, ENEMY_SAFE_HEIGHT, 0)
 					flyLookAt = activeNpcHrp.Position
 				elseif questIsl then
-					flyGoalPos = questIsl.pos + Vector3.new(0, 12, 0)
+					flyGoalPos = questIsl.pos + Vector3.new(0, ENEMY_SAFE_HEIGHT + 2, 0)
 					flyLookAt = questIsl.pos
 				else
 					flyGoalPos = nil
@@ -2035,7 +2128,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 		local okNpc, _, hrp = isValidAliveNpc(targetNpcModel, questIsl)
 		if okNpc and hrp then
 			activeNpcHrp = hrp
-			flyGoalPos = hrp.Position + Vector3.new(0, 7, 0)
+			flyGoalPos = hrp.Position + Vector3.new(0, ENEMY_SAFE_HEIGHT, 0)
 			flyLookAt = hrp.Position
 		end
 	end
@@ -2065,20 +2158,20 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 		end
 
 		if state.npcFarm and activeQuestGoalPos and (activeQuestGoalPos - root.Position).Magnitude <= 14 then
-			if now - lastQuestInteract >= 1.5 then
+			if now - lastQuestInteract >= 1.2 then
 				lastQuestInteract = now
-				triggerQuestInteract(root, activeQuestPrompt)
+				triggerQuestInteract(root, activeQuestPrompt, now)
 			end
 		end
 
 		if state.chestFarm and activeChestInst and activeChestPart and (activeChestPart.Position - root.Position).Magnitude <= CHEST_COLLECT_RADIUS then
 			triggerChestCollect(activeChestInst, root)
-			markChestProcessed(activeChestInst, now, 12)
+			markChestProcessed(activeChestInst, now, 18)
 			flyGoalPos = nil
 			flyLookAt = nil
 		end
 
-		if state.npcFarm and targetNpcModel and activeNpcHrp and (activeNpcHrp.Position - root.Position).Magnitude <= 15 then
+		if state.npcFarm and targetNpcModel and activeNpcHrp and (activeNpcHrp.Position - root.Position).Magnitude <= ENEMY_ATTACK_RADIUS then
 			if now - lastAttack >= state.attackCooldown then
 				lastAttack = now
 				attackNPC(targetNpcModel, questIsl)
