@@ -371,42 +371,35 @@ local function isLootItem(inst)
 	return false
 end
 
--- Классический Chest ESP / Chest Farm паттерн (Redz / Blox Fruits Chests)
+-- Только Chest1 (Silver Chest), Chest2 (Gold Chest), Chest3 (Diamond Chest)
+local CHEST_LABELS = {
+	["chest1"] = "Chest1 (Silver Chest)",
+	["chest2"] = "Chest2 (Gold Chest)",
+	["chest3"] = "Chest3 (Diamond Chest)",
+}
+
+local function getChestLabel(inst)
+	if not inst then return nil end
+	local low = string.lower(inst.Name)
+	if CHEST_LABELS[low] then
+		return CHEST_LABELS[low]
+	end
+	if string.find(low, "chest1", 1, true) then
+		return CHEST_LABELS["chest1"]
+	elseif string.find(low, "chest2", 1, true) then
+		return CHEST_LABELS["chest2"]
+	elseif string.find(low, "chest3", 1, true) then
+		return CHEST_LABELS["chest3"]
+	end
+	return nil
+end
+
 local function isChestValid(inst)
 	if not inst or not inst.Parent or inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
-	if not (inst:IsA("Model") or inst:IsA("BasePart")) then return false end
-	if inst:FindFirstChildOfClass("Humanoid") then return false end
-	if Players:GetPlayerFromCharacter(inst) or (inst.Parent and Players:GetPlayerFromCharacter(inst.Parent)) then return false end
-	if inst:IsA("BasePart") and (inst.Size.X > 16 or inst.Size.Y > 16 or inst.Size.Z > 16) then return false end
-
-	local n = string.lower(inst.Name)
-	local pName = inst.Parent and string.lower(inst.Parent.Name) or ""
-
-	if string.find(n, "crate") or string.find(n, "wood") or string.find(n, "plank") or string.find(n, "door") or string.find(n, "island") or string.find(n, "npc") then
-		return false
-	end
-
-	local matchesName = (n == "chest") or string.find(n, "chest", 1, true) ~= nil
-	local matchesFolder = (pName == "chests") or (pName == "chest")
-	if not (matchesName or matchesFolder) then
-		return false
-	end
-
-	if inst:GetAttribute("Opened") == true or inst:GetAttribute("Collected") == true or inst:GetAttribute("Spawned") == false then
-		return false
-	end
-
+	if not inst:IsDescendantOf(Workspace) then return false end
+	if not getChestLabel(inst) then return false end
 	local part = getAnchor(inst)
-	if not part or part.Transparency >= 0.95 then
-		return false
-	end
-
-	local prompt = inst:FindFirstChildOfClass("ProximityPrompt", true)
-	if prompt and not prompt.Enabled then
-		return false
-	end
-
-	return true
+	return part ~= nil and part.Transparency < 0.95
 end
 
 local espCache = {}
@@ -435,7 +428,7 @@ local function classifyEspObject(inst)
 	if isFruit(inst) then
 		return "fruit", state.espFruits, Color3.fromRGB(255, 220, 70), resolveFruitName(inst)
 	elseif isChestValid(inst) then
-		return "chest", state.espChests, Color3.fromRGB(85, 255, 140), inst.Name
+		return "chest", state.espChests, Color3.fromRGB(85, 255, 140), getChestLabel(inst)
 	elseif isTopMetal(inst) then
 		return "metal", state.espTopMetal, Color3.fromRGB(95, 205, 255), inst.Name
 	elseif isLootItem(inst) then
@@ -490,7 +483,7 @@ local function syncEspForObject(inst, rootPos)
 		local bb = Instance.new("BillboardGui")
 		bb.Name = HUB_NAME .. "_ESP_BB"
 		bb.AlwaysOnTop = true
-		bb.Size = UDim2.fromOffset(185, 22)
+		bb.Size = UDim2.fromOffset(210, 22)
 		bb.StudsOffset = Vector3.new(0, 2.5, 0)
 		bb.MaxDistance = limitDist
 		bb.Adornee = part
@@ -687,7 +680,6 @@ local function releaseChest(chestObj)
 	end
 end
 
--- Цикл ChestFarm в стиле Redz ChestFarm: ближайший несобранный сундук + touch при подлёте + таймаут
 local function getNearestChestPart()
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
