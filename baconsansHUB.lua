@@ -98,6 +98,9 @@ local running = true
 local isDestroying = false
 local isScanningWorld = false
 local modifiedHitboxes = {}
+local claimedChests = {}
+local currentChestTarget = nil
+local currentChestArriveTime = 0
 
 local function getActiveSeaNumber()
 	if state.seaMode == "Sea 1" then return 1 end
@@ -123,7 +126,7 @@ local function getAnchor(inst)
 end
 
 local function getMobRootAndPos(model)
-	local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
+	local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart")
 	if root and root:IsA("BasePart") then
 		return root, root.Position
 	end
@@ -143,31 +146,26 @@ local function isFruit(inst)
 	return false
 end
 
-local CHEST_NAME_PARTS = { "chest", "treasure", "loot", "crate", "golden", "silver", "iron", "diamond", "crystal", "rare" }
-
+-- В Blox Fruits сундуки — это Chest / Chest1 / Chest2 / Chest3 (или в контейнере сундуков), без деревянных ящиков/пропов карты
 local function isChestSpawned(inst)
 	if not inst or not inst.Parent or inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
+	if claimedChests[inst] then return false end
 	if not (inst:IsA("Model") or inst:IsA("BasePart")) then return false end
 	if inst:FindFirstChildOfClass("Humanoid") then return false end
 	if Players:GetPlayerFromCharacter(inst) or (inst.Parent and Players:GetPlayerFromCharacter(inst.Parent)) then return false end
-	if inst:IsA("BasePart") and (inst.Size.X > 16 or inst.Size.Y > 16 or inst.Size.Z > 16) then return false end
+	if inst:IsA("BasePart") and (inst.Size.X > 14 or inst.Size.Y > 14 or inst.Size.Z > 14) then return false end
 
 	local n = string.lower(inst.Name)
 	local parentName = inst.Parent and string.lower(inst.Parent.Name) or ""
-	if string.find(n, "door") or string.find(n, "gate") or string.find(n, "button") or string.find(n, "fruit") or string.find(n, "island") or string.find(n, "water") then
+
+	if string.find(n, "crate") or string.find(n, "wood") or string.find(n, "plank") or string.find(n, "door") or string.find(n, "gate") or string.find(n, "island") or string.find(n, "npc") then
 		return false
 	end
 
-	local inChestContainer = string.find(parentName, "chest") ~= nil or string.find(parentName, "loot") ~= nil
-	local matchesChestName = false
-	for _, kw in ipairs(CHEST_NAME_PARTS) do
-		if string.find(n, kw, 1, true) then
-			matchesChestName = true
-			break
-		end
-	end
+	local isBloxChestName = (n == "chest") or (n == "chest1") or (n == "chest2") or (n == "chest3") or string.find(n, "chest", 1, true) ~= nil
+	local inBloxChestFolder = (parentName == "chests") or (parentName == "chest") or string.find(parentName, "chest", 1, true) ~= nil
 
-	if not (inChestContainer or matchesChestName) then
+	if not (isBloxChestName or inBloxChestFolder) then
 		return false
 	end
 
@@ -177,7 +175,7 @@ local function isChestSpawned(inst)
 
 	local anchor = getAnchor(inst)
 	if not anchor then return false end
-	if anchor.Transparency >= 0.98 then return false end
+	if anchor.Transparency >= 0.95 then return false end
 
 	local prompt = inst:FindFirstChildOfClass("ProximityPrompt", true)
 	if prompt and not prompt.Enabled then
@@ -204,7 +202,7 @@ local function isHostileMob(model, char)
 
 	local mName = string.lower(model.Name)
 	local pName = model.Parent and string.lower(model.Parent.Name) or ""
-	if string.find(pName, "npc") or string.find(pName, "quest") or string.find(pName, "shop") then
+	if pName == "npcs" or string.find(pName, "npc") or string.find(pName, "quest") or string.find(pName, "shop") then
 		return false
 	end
 
@@ -364,6 +362,15 @@ local function scanWorldChunked()
 			local newEnemies = {}
 			local char = player.Character
 
+			local enemiesFolder = Workspace:FindFirstChild("Enemies")
+			if enemiesFolder and char then
+				for _, m in ipairs(enemiesFolder:GetChildren()) do
+					if m:IsA("Model") and isHostileMob(m, char) then
+						table.insert(newEnemies, m)
+					end
+				end
+			end
+
 			local desc = Workspace:GetDescendants()
 			local batchSize = isMobileDevice() and 240 or 400
 
@@ -376,7 +383,9 @@ local function scanWorldChunked()
 					elseif isChestSpawned(obj) then
 						table.insert(newChests, obj)
 					elseif obj:IsA("Model") and char and isHostileMob(obj, char) then
-						table.insert(newEnemies, obj)
+						if not enemiesFolder or obj.Parent ~= enemiesFolder then
+							table.insert(newEnemies, obj)
+						end
 					end
 				end
 
@@ -507,51 +516,34 @@ local function equipSelectedOnce(force)
 	end
 end
 
-local attackRemotes = {}
-local lastRemoteScan = 0
-local function getAttackRemotes()
-	local now = os.clock()
-	if now - lastRemoteScan > 30 then
-		lastRemoteScan = now
-		table.clear(attackRemotes)
-		for _, rem in ipairs(ReplicatedStorage:GetDescendants()) do
-			if rem:IsA("RemoteEvent") then
-				local rn = string.lower(rem.Name)
-				if (string.find(rn, "attack") or string.find(rn, "combat") or string.find(rn, "punch") or string.find(rn, "swing") or string.find(rn, "skill") or string.find(rn, "hit"))
-					and not string.find(rn, "takedamage") and not string.find(rn, "hurt") and not string.find(rn, "health") then
-					table.insert(attackRemotes, rem)
-				end
-			end
-		end
-	end
-	return attackRemotes
-end
-
 local lastAuraSwing = 0
 local function stepKillAura()
 	if not state.killAura or not running then
 		restoreHitboxes()
 		return
 	end
+
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not (root and hum and hum.Health > 0) then return end
+	if not (root and hum and hum.Health > 0) then
+		return
+	end
 
+	local enemiesFolder = Workspace:FindFirstChild("Enemies")
+	local candidates = enemiesFolder and enemiesFolder:GetChildren() or enemyList
 	local targetsInRadius = {}
-	for i = #enemyList, 1, -1 do
-		local mob = enemyList[i]
-		local mHum = mob and mob:FindFirstChildOfClass("Humanoid")
-		local mRoot, mPos = nil, nil
-		if mob and mob.Parent and isHostileMob(mob, char) and mHum and mHum.Health > 0 then
-			mRoot, mPos = getMobRootAndPos(mob)
-		end
-		if not mPos then
-			table.remove(enemyList, i)
-		else
-			local dist = (mPos - root.Position).Magnitude
-			if dist <= state.auraRadius then
-				table.insert(targetsInRadius, { model = mob, root = mRoot, pos = mPos, dist = dist })
+
+	for i = #candidates, 1, -1 do
+		local mob = candidates[i]
+		if mob and mob:IsA("Model") and mob.Parent and isHostileMob(mob, char) then
+			local mHum = mob:FindFirstChildOfClass("Humanoid")
+			local mRoot, mPos = getMobRootAndPos(mob)
+			if mHum and mHum.Health > 0 and mRoot and mPos then
+				local dist = (mPos - root.Position).Magnitude
+				if dist <= state.auraRadius then
+					table.insert(targetsInRadius, { model = mob, root = mRoot, pos = mPos, dist = dist })
+				end
 			end
 		end
 	end
@@ -564,40 +556,30 @@ local function stepKillAura()
 	equipSelectedOnce(false)
 
 	local now = os.clock()
-	if now - lastAuraSwing >= 0.16 then
+	if now - lastAuraSwing >= 0.14 then
 		lastAuraSwing = now
 		local equipped = char:FindFirstChildOfClass("Tool")
-		local remotes = getAttackRemotes()
 
 		for _, entry in ipairs(targetsInRadius) do
-			if entry.model ~= char and not entry.model:IsDescendantOf(char) and entry.root and entry.root:IsA("BasePart") then
+			if entry.root and entry.root:IsA("BasePart") then
 				if not modifiedHitboxes[entry.root] then
 					modifiedHitboxes[entry.root] = entry.root.Size
 				end
 				pcall(function()
 					entry.root.CanCollide = false
-					entry.root.Size = Vector3.new(8, 8, 8)
+					entry.root.Size = Vector3.new(10, 10, 10)
 					if entry.dist > 14 then
-						local belowPos = root.Position - Vector3.new(0, math.max(state.farmHeight - 2, 5), 0)
-						entry.root.CFrame = CFrame.new(belowPos)
+						local pullPos = root.Position + root.CFrame.LookVector * 7
+						entry.root.CFrame = CFrame.new(pullPos)
 					end
 				end)
-
-				if equipped then
-					pcall(function()
-						equipped:Activate()
-					end)
-				end
-
-				for _, rem in ipairs(remotes) do
-					pcall(function()
-						rem:FireServer(entry.model, entry.root.Position)
-					end)
-					pcall(function()
-						rem:FireServer(entry.root.Position)
-					end)
-				end
 			end
+		end
+
+		if equipped then
+			pcall(function()
+				equipped:Activate()
+			end)
 		end
 	end
 end
@@ -667,12 +649,60 @@ local function findNpcTarget()
 	return bestPos
 end
 
+local function markChestDone(obj)
+	if obj then
+		claimedChests[obj] = os.clock()
+		clearEsp(obj)
+	end
+	if currentChestTarget == obj then
+		currentChestTarget = nil
+		currentChestArriveTime = 0
+	end
+end
+
 local function findChestTarget()
 	local char = player.Character
 	local root = char and char:FindFirstChild("HumanoidRootPart")
 	if not root then return nil end
 
+	local now = os.clock()
+	for cObj, t0 in pairs(claimedChests) do
+		if now - t0 > 20 then
+			claimedChests[cObj] = nil
+		end
+	end
+
+	if currentChestTarget then
+		if not currentChestTarget.Parent or not isChestSpawned(currentChestTarget) then
+			markChestDone(currentChestTarget)
+		else
+			local curAnchor = getAnchor(currentChestTarget)
+			if curAnchor then
+				local prompt = currentChestTarget:FindFirstChildOfClass("ProximityPrompt", true)
+				if prompt and prompt.Enabled then
+					pcall(function()
+						fireproximityprompt(prompt)
+					end)
+				end
+				local dist = (curAnchor.Position - root.Position).Magnitude
+				if dist <= 6 then
+					if currentChestArriveTime == 0 then
+						currentChestArriveTime = now
+					elseif now - currentChestArriveTime >= 0.35 then
+						markChestDone(currentChestTarget)
+					end
+				end
+				if currentChestTarget then
+					return curAnchor
+				end
+			else
+				markChestDone(currentChestTarget)
+			end
+		end
+	end
+
 	local best = nil
+	local bestPart = nil
 	local bestDist = math.huge
 
 	for i = #chestList, 1, -1 do
@@ -686,12 +716,18 @@ local function findChestTarget()
 				local d = (p.Position - root.Position).Magnitude
 				if d < bestDist then
 					bestDist = d
-					best = p
+					best = obj
+					bestPart = p
 				end
 			end
 		end
 	end
-	return best
+
+	if best then
+		currentChestTarget = best
+		currentChestArriveTime = 0
+	end
+	return bestPart
 end
 
 local function findFruitTarget()
@@ -754,6 +790,8 @@ local function destroyHub()
 	lastEquippedSlot = 0
 	flyGoalPos = nil
 	flyLookAt = nil
+	currentChestTarget = nil
+	currentChestArriveTime = 0
 
 	restoreHitboxes()
 
@@ -768,6 +806,7 @@ local function destroyHub()
 	table.clear(fruitList)
 	table.clear(chestList)
 	table.clear(enemyList)
+	table.clear(claimedChests)
 
 	local targetGui = activeGui
 	activeGui = nil
@@ -1039,7 +1078,7 @@ local function addSlider(parent, labelText, minVal, maxVal, currentVal, order, o
 	end))
 
 	table.insert(connections, UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		if input == dragInputObj or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			isDraggingSlider = false
 		end
 	end))
@@ -1051,6 +1090,7 @@ addBtn(farmPage, "NPC Farm: OFF", Color3.fromRGB(130, 48, 48), 1, function(b)
 	state.autoFarmNpc = not state.autoFarmNpc
 	if state.autoFarmNpc then
 		state.chestFarm = false
+		currentChestTarget = nil
 		scanWorldChunked()
 	end
 	b.Text = state.autoFarmNpc and "NPC Farm: ON" or "NPC Farm: OFF"
@@ -1061,7 +1101,12 @@ addBtn(farmPage, "Chest Farm: OFF", Color3.fromRGB(130, 48, 48), 2, function(b)
 	state.chestFarm = not state.chestFarm
 	if state.chestFarm then
 		state.autoFarmNpc = false
+		currentChestTarget = nil
+		currentChestArriveTime = 0
 		scanWorldChunked()
+	else
+		currentChestTarget = nil
+		flyGoalPos = nil
 	end
 	b.Text = state.chestFarm and "Chest Farm: ON" or "Chest Farm: OFF"
 	b.BackgroundColor3 = state.chestFarm and Color3.fromRGB(45, 135, 80) or Color3.fromRGB(130, 48, 48)
@@ -1222,8 +1267,13 @@ refreshSeaLabels()
 scanWorldChunked()
 
 table.insert(connections, Workspace.ChildRemoved:Connect(function(obj)
-	if running and espCache[obj] then
-		clearEsp(obj)
+	if running then
+		if currentChestTarget == obj then
+			markChestDone(obj)
+		end
+		if espCache[obj] then
+			clearEsp(obj)
+		end
 	end
 end))
 
@@ -1244,7 +1294,7 @@ end
 local localGuiRef = activeGui
 task.spawn(function()
 	while running and localGuiRef and localGuiRef.Parent do
-		task.wait(15.0)
+		task.wait(12.0)
 		if not running or not localGuiRef or not localGuiRef.Parent then break end
 		scanWorldChunked()
 	end
@@ -1273,7 +1323,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 	if not (root and hum and hum.Health > 0) then return end
 
 	local now = os.clock()
-	if now - lastTargetPick >= 0.16 then
+	if now - lastTargetPick >= 0.14 then
 		lastTargetPick = now
 		if state.fruitTp then
 			local fPart = findFruitTarget()
@@ -1281,7 +1331,7 @@ table.insert(connections, RunService.Heartbeat:Connect(function(dt)
 			flyLookAt = fPart and fPart.Position or nil
 		elseif state.chestFarm then
 			local cPart = findChestTarget()
-			flyGoalPos = cPart and (cPart.Position + Vector3.new(0, 2.5, 0)) or nil
+			flyGoalPos = cPart and (cPart.Position + Vector3.new(0, 2.0, 0)) or nil
 			flyLookAt = cPart and cPart.Position or nil
 		elseif state.autoFarmNpc then
 			local npcPos = findNpcTarget()
