@@ -132,15 +132,40 @@ local function getMobRootAndPos(model)
 	return nil, nil
 end
 
+local function isInAnyPlayerInventoryOrChar(inst)
+	if not inst then return true end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local bp = plr:FindFirstChild("Backpack")
+		if bp and (inst == bp or inst:IsDescendantOf(bp)) then
+			return true
+		end
+		local char = plr.Character
+		if char and (inst == char or inst:IsDescendantOf(char)) then
+			return true
+		end
+	end
+	if inst:GetAttribute("Owner") or inst:GetAttribute("Player") or inst:GetAttribute("UserId") then
+		return true
+	end
+	return false
+end
+
 local function isFruit(inst)
 	if not inst or not inst.Parent or inst == Workspace.Terrain or inst:IsA("Terrain") then return false end
+	if not inst:IsDescendantOf(Workspace) then return false end
+	if isInAnyPlayerInventoryOrChar(inst) then return false end
 	if not (inst:IsA("Model") or inst:IsA("Tool") or inst:IsA("BasePart")) then return false end
 	if inst:FindFirstChildOfClass("Humanoid") then return false end
 	if inst:IsA("BasePart") and (inst.Size.X > 25 or inst.Size.Y > 25 or inst.Size.Z > 25) then return false end
-	if inst.Parent and inst.Parent.Name == "Fruits" then return true end
+
+	if inst.Parent and inst.Parent.Name == "Fruits" then
+		return getAnchor(inst) ~= nil
+	end
 	if (inst:IsA("Model") or inst:IsA("Tool")) and inst:FindFirstChild("Handle", true) then
 		local n = string.lower(inst.Name)
-		if string.find(n, "fruit") then return true end
+		if string.find(n, "fruit") then
+			return getAnchor(inst) ~= nil
+		end
 	end
 	return false
 end
