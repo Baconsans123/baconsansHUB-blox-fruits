@@ -111,6 +111,7 @@ local State = {
 	LastDistTime = 0,
 	FruitESPGuis = {},
 	FactoryStatusText = "Фабрика: ожидание",
+	FlightToken = 0,
 }
 
 -- ==================== ВРЕМЯ СЕРВЕРА И ХЕЛПЕРЫ ====================
@@ -180,15 +181,20 @@ local function setNoclip(enabled)
 	end
 end
 
-local function stopFlight()
-	State.FlyingToFruit = false
-	State.FlyingToFactory = false
-	State.FlyingToIsland = false
-	State.LastTweenGoal = nil
+local function cancelActiveTweenOnly()
 	if State.CurrentTween then
 		pcall(function() State.CurrentTween:Cancel() end)
 		State.CurrentTween = nil
 	end
+	State.LastTweenGoal = nil
+end
+
+local function stopFlight()
+	State.FlightToken += 1
+	State.FlyingToFruit = false
+	State.FlyingToFactory = false
+	State.FlyingToIsland = false
+	cancelActiveTweenOnly()
 	setNoclip(false)
 end
 
@@ -315,16 +321,13 @@ local function flyToPosition(targetPos, offsetVec, forceRestart, onDone)
 		end
 	end
 
-	if State.CurrentTween then
-		pcall(function() State.CurrentTween:Cancel() end)
-		State.CurrentTween = nil
-	end
-
+	cancelActiveTweenOnly()
 	setNoclip(true)
 	State.LastTweenGoal = goalPos
 
 	local dist = (goalPos - hrp.Position).Magnitude
-	local duration = math.max(dist / math.max(Config.TweenSpeed, 50), 0.08)
+	local speed = math.max(tonumber(Config.TweenSpeed) or 280, 50)
+	local duration = math.max(dist / speed, 0.08)
 
 	local tween = TweenService:Create(
 		hrp,
@@ -481,11 +484,14 @@ local function flyToIsland(island, onArrived)
 	local _, hrp, hum = getCharacterParts()
 	if not hrp or not hum or hum.Health <= 0 then return false end
 
+	State.FlightToken += 1
+	local token = State.FlightToken
 	State.FlyingToFruit = false
 	State.FlyingToFactory = false
 	State.FlyingToIsland = true
 
 	flyToPosition(island.pos, Vector3.new(0, 8, 0), true, function()
+		if State.FlightToken ~= token then return end
 		State.FlyingToIsland = false
 		setNoclip(false)
 		if onArrived then
@@ -606,7 +612,7 @@ local function equipWeaponByType(char, weaponType)
 	return current
 end
 
--- ==================== СКАНИРОВАНИЕ ФРУКТОВ ====================
+-- ==================== СКАНИРОВАНИЕ ФРУКТОВ БЕЗ ДУБЛЕЙ ====================
 local function registerFruit(obj, nextMap, hrpPos)
 	if not isFruitInstance(obj) then return end
 	local part = getTargetPart(obj)
@@ -761,7 +767,7 @@ local function findFactoryTarget()
 	return nil
 end
 
--- ==================== СТАБИЛЬНЫЙ ESP НА ФРУКТЫ ====================
+-- ==================== ESP ТОЛЬКО НА ФРУКТЫ ====================
 local function clearFruitESP(pGui)
 	for key, gui in pairs(State.FruitESPGuis) do
 		pcall(function() gui:Destroy() end)
@@ -781,14 +787,14 @@ local function createFruitBillboard(adornee, text, isSelected, pGui)
 	local bg = Instance.new("BillboardGui")
 	bg.Name = "FruitESP_Billboard"
 	bg.Adornee = adornee
-	bg.Size = UDim2.new(0, 210, 0, 42)
+	bg.Size = UDim2.new(0, 220, 0, 40)
 	bg.StudsOffset = Vector3.new(0, 2.8, 0)
 	bg.AlwaysOnTop = true
 	bg.Enabled = true
 	bg.LightInfluence = 0
-	bg.MaxDistance = 20000
+	bg.MaxDistance = 25000
 
-	local accent = isSelected and Color3.fromRGB(80, 255, 175) or Color3.fromRGB(255, 220, 70)
+	local accent = isSelected and Color3.fromRGB(80, 255, 175) or Color3.fromRGB(255, 225, 70)
 
 	local lbl = Instance.new("TextLabel")
 	lbl.Name = "Label"
@@ -825,8 +831,8 @@ local function syncFruitESP(pGui)
 			local key = info.id or name
 			validIds[key] = true
 			local isSelected = (State.SelectedFruit == name)
-			local txt = string.format("%s [ %dm ]", name, math.floor(info.lastDist or 0))
-			local accent = isSelected and Color3.fromRGB(80, 255, 175) or Color3.fromRGB(255, 220, 70)
+			local txt = string.format("%s [%.0fm]", name, math.floor(info.lastDist or 0))
+			local accent = isSelected and Color3.fromRGB(80, 255, 175) or Color3.fromRGB(255, 225, 70)
 			local existing = State.FruitESPGuis[key]
 
 			if not existing or not existing.Parent then
@@ -855,7 +861,7 @@ local function syncFruitESP(pGui)
 	end
 end
 
--- ==================== КАМЕРА И FAST ATTACK ====================
+-- ==================== КАМЕРА, ФАБРИКА И FAST ATTACK ====================
 local function stopCameraShake()
 	if not Config.NoCameraShake then return end
 	local utilFolder = ReplicatedStorage:FindFirstChild("Util")
@@ -1081,7 +1087,7 @@ local function createSlider(parent, yPos, minVal, maxVal, initialVal, decimals, 
 	end)
 end
 
--- ==================== ПОЛНЫЙ ИНТЕРФЕЙС С ВКЛАДКАМИ ====================
+-- ==================== ИНТЕРФЕЙС С ВКЛАДКАМИ ====================
 local function createTabbedUI()
 	local pGui = LocalPlayer:WaitForChild("PlayerGui")
 	local old = pGui:FindFirstChild("FruitCombatTabbedMenu")
@@ -1094,8 +1100,8 @@ local function createTabbedUI()
 	screenGui.Parent = pGui
 
 	local main = Instance.new("Frame")
-	main.Size = UDim2.new(0, 352, 0, 474)
-	main.Position = UDim2.new(0, 20, 0.5, -237)
+	main.Size = UDim2.new(0, 360, 0, 480)
+	main.Position = UDim2.new(0, 20, 0.5, -240)
 	main.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
 	main.BorderSizePixel = 0
 	main.Active = true
@@ -1399,15 +1405,20 @@ local function createTabbedUI()
 
 	local function beginFlightToFruitEntry(name, entry, strictTarget)
 		if not entry or not entry.part or not entry.part.Parent then return end
+		State.FlightToken += 1
+		local token = State.FlightToken
 		State.FlyingToFactory = false
 		State.FlyingToIsland = false
 		State.FlyingToFruit = true
 
 		local function stepToFruit()
-			if not State.FlyingToFruit then
-				setNoclip(false)
+			if State.FlightToken ~= token or not State.FlyingToFruit then
+				if State.FlightToken == token then
+					setNoclip(false)
+				end
 				return
 			end
+
 			local currentEntry = State.ActiveFruits[name] or entry
 			if not currentEntry or not currentEntry.part or not currentEntry.part.Parent then
 				if not strictTarget and Config.AutoNearestFruit then
@@ -1438,7 +1449,7 @@ local function createTabbedUI()
 				return
 			end
 
-			flyToPosition(currentEntry.part.Position, Vector3.new(0, 1.5, 0), true, stepToFruit)
+			flyToPosition(currentEntry.part.Position, Vector3.new(0, 1.5, 0), false, stepToFruit)
 		end
 
 		stepToFruit()
@@ -1775,7 +1786,7 @@ local function createTabbedUI()
 					State.FlyingToFactory = true
 					local dToCore = (State.FactoryTarget.part.Position - hrp.Position).Magnitude
 					if dToCore > 18 then
-						flyToPosition(State.FactoryTarget.part.Position, Vector3.new(0, 14, 0), true, nil)
+						flyToPosition(State.FactoryTarget.part.Position, Vector3.new(0, 14, 0), false, nil)
 					end
 				end
 				if char then
