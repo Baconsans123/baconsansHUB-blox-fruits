@@ -7,17 +7,35 @@ local playerGui = player:WaitForChild("PlayerGui")
 
 local Settings = {
 	AutoFly = false,
+	AutoPickup = true,
 	ESP = true,
 	Speed = 240,
-	ArriveDistance = 3.5,
+	ArriveDistance = 3.0,
 	ScanRate = 0.7
 }
 
-local currentTargetPart = nil
+local currentTarget = nil -- { Instance = obj, Part = part }
 local espCache = {}
+local lastPickupAttempt = 0
 
--- Строгая проверка: является ли объект фруктом, а не частью карты или персонажа
-local function resolveFruitPart(obj)
+-- Чёрный список слов, чтобы не цеплять квестовые/декоративные предметы
+local BLOCKED_WORDS = {
+	"pineapple", "banana", "apple", "coconut", "orange", "lemon", "berry",
+	"seed", "leaf", "tree", "bush", "grass", "island", "ocean", "water",
+	"terrain", "baseplate", "spawn", "npc", "quest", "chest", "door", "wall"
+}
+
+local function hasBlockedWord(lowerName)
+	for _, word in ipairs(BLOCKED_WORDS) do
+		if string.find(lowerName, word, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+-- Строгая проверка: только настоящие Blox Fruits объекты
+local function resolveBloxFruitPart(obj)
 	if not obj or not obj.Parent or not obj:IsDescendantOf(workspace) then
 		return nil
 	end
@@ -26,34 +44,39 @@ local function resolveFruitPart(obj)
 		return nil
 	end
 
-	-- Игнорируем базовую карту и большие/якорные элементы окружения
 	local lowerName = string.lower(obj.Name)
-	local mentionsFruit = string.find(lowerName, "fruit") ~= nil
 
+	-- В Blox Fruits фрукты в мире/инвентаре обычно содержат слово "fruit"
+	if not string.find(lowerName, "fruit", 1, true) then
+		return nil
+	end
+
+	if hasBlockedWord(lowerName) then
+		return nil
+	end
+
+	-- Отсекаем случайные части карты/сборок без Fruit в названии родителя/самого объекта
 	if obj:IsA("Tool") then
 		local handle = obj:FindFirstChild("Handle")
 		if handle and handle:IsA("BasePart") then
 			return handle
 		end
 	elseif obj:IsA("Model") then
-		-- Фрукт в мире чаще всего называется *Fruit и имеет Handle или ProximityPrompt
-		if mentionsFruit then
-			local handle = obj:FindFirstChild("Handle", true)
-			if handle and handle:IsA("BasePart") then
-				return handle
-			end
-			if obj.PrimaryPart then
-				return obj.PrimaryPart
-			end
-			local prompt = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
-			if prompt and prompt.Parent and prompt.Parent:IsA("BasePart") then
-				return prompt.Parent
-			end
+		local handle = obj:FindFirstChild("Handle", true)
+		if handle and handle:IsA("BasePart") then
+			return handle
 		end
+		local prompt = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
+		if prompt and prompt.Parent and prompt.Parent:IsA("BasePart") then
+			return prompt.Parent
+		end
+		if obj.PrimaryPart then
+			return obj.PrimaryPart
+		end
+		return obj:FindFirstChildWhichIsA("BasePart", true)
 	elseif obj:IsA("BasePart") then
-		-- Отсекаем крупные детали карты (стены, пол, трон, острова)
 		local maxSize = math.max(obj.Size.X, obj.Size.Y, obj.Size.Z)
-		if mentionsFruit and maxSize <= 12 then
+		if maxSize <= 10 then
 			return obj
 		end
 	end
@@ -85,7 +108,7 @@ local function updateESP(fruitObj, part, distance)
 	local item = espCache[fruitObj]
 	if not item then
 		local highlight = Instance.new("Highlight")
-		highlight.Name = "TargetFruitHighlight"
+		highlight.Name = "BloxFruitHighlight"
 		highlight.Adornee = fruitObj:IsA("Model") and fruitObj or part
 		highlight.FillColor = Color3.fromRGB(255, 185, 35)
 		highlight.OutlineColor = Color3.fromRGB(255, 80, 20)
@@ -95,9 +118,9 @@ local function updateESP(fruitObj, part, distance)
 		highlight.Parent = playerGui
 
 		local billboard = Instance.new("BillboardGui")
-		billboard.Name = "TargetFruitTag"
+		billboard.Name = "BloxFruitTag"
 		billboard.Adornee = part
-		billboard.Size = UDim2.new(0, 180, 0, 32)
+		billboard.Size = UDim2.new(0, 190, 0, 32)
 		billboard.StudsOffset = Vector3.new(0, 2.8, 0)
 		billboard.AlwaysOnTop = true
 		billboard.Parent = playerGui
@@ -111,9 +134,7 @@ local function updateESP(fruitObj, part, distance)
 		textLabel.TextSize = 13
 		textLabel.Parent = billboard
 
-		local corner = Instance.new("UICorner")
-		corner.CornerRadius = UDim.new(0, 6)
-		corner.Parent = textLabel
+		Instance.new("UICorner", textLabel).CornerRadius = UDim.new(0, 6)
 
 		item = {
 			Highlight = highlight,
@@ -126,22 +147,25 @@ local function updateESP(fruitObj, part, distance)
 	item.TextLabel.Text = string.format("%s [%dm]", fruitObj.Name, math.floor(distance))
 end
 
-local function findClosestFruit(originPos)
+local function findClosestBloxFruit(originPos)
 	local foundKeys = {}
-	local bestPart = nil
-	local bestName = nil
+	local bestEntry = nil
 	local bestDistance = math.huge
 
 	for _, obj in ipairs(workspace:GetDescendants()) do
 		if obj:IsA("Tool") or obj:IsA("Model") or obj:IsA("BasePart") then
-			local part = resolveFruitPart(obj)
+			local part = resolveBloxFruitPart(obj)
 			if part then
 				foundKeys[obj] = true
 				local dist = (part.Position - originPos).Magnitude
 				if dist < bestDistance then
 					bestDistance = dist
-					bestPart = part
-					bestName = obj.Name
+					bestEntry = {
+						Instance = obj,
+						Part = part,
+						Name = obj.Name,
+						Distance = dist
+					}
 				end
 			end
 		end
@@ -153,25 +177,14 @@ local function findClosestFruit(originPos)
 		end
 	end
 
-	for cachedObj, data in pairs(espCache) do
-		local part = resolveFruitPart(cachedObj)
-		if part then
-			local dist = (part.Position - originPos).Magnitude
-			updateESP(cachedObj, part, dist)
-		else
-			removeESP(cachedObj)
-		end
-	end
-
-	-- Гарантируем создание ESP для всех найденных в текущем проходе объектов
 	for obj in pairs(foundKeys) do
-		local part = resolveFruitPart(obj)
+		local part = resolveBloxFruitPart(obj)
 		if part then
 			updateESP(obj, part, (part.Position - originPos).Magnitude)
 		end
 	end
 
-	return bestPart, bestName, bestDistance
+	return bestEntry
 end
 
 local function setNoClip(character, enabled)
@@ -183,15 +196,57 @@ local function setNoClip(character, enabled)
 	end
 end
 
--- Создание видимого меню поверх экрана
+-- Попытка подобрать фрукт (ProximityPrompt / ClickDetector / касание)
+local function tryPickupFruit(fruitInstance, fruitPart, rootPart)
+	if not Settings.AutoPickup or not fruitInstance or not fruitInstance.Parent then
+		return
+	end
+
+	local now = os.clock()
+	if now - lastPickupAttempt < 0.25 then
+		return
+	end
+	lastPickupAttempt = now
+
+	-- 1. Если у фрукта есть ProximityPrompt — активируем его
+	local prompt = fruitInstance:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if prompt and prompt.Enabled then
+		pcall(function()
+			prompt:InputHoldBegin()
+			task.delay(0.05, function()
+				pcall(function()
+					prompt:InputHoldEnd()
+				end)
+			end)
+		end)
+	end
+
+	-- 2. Если есть ClickDetector — триггерим его
+	local clickDetector = fruitInstance:FindFirstChildWhichIsA("ClickDetector", true)
+	if clickDetector and typeof(fireclickdetector) == "function" then
+		pcall(function()
+			fireclickdetector(clickDetector)
+		end)
+	end
+
+	-- 3. Если есть TouchTransmitter — делаем контакт через rootPart
+	if fruitPart and rootPart and typeof(firetouchinterest) == "function" then
+		pcall(function()
+			firetouchinterest(rootPart, fruitPart, 0)
+			task.wait()
+			firetouchinterest(rootPart, fruitPart, 1)
+		end)
+	end
+end
+
 local function buildMenu()
-	local existing = playerGui:FindFirstChild("FruitMenuUI")
+	local existing = playerGui:FindFirstChild("BloxFruitMenuUI")
 	if existing then
 		existing:Destroy()
 	end
 
 	local gui = Instance.new("ScreenGui")
-	gui.Name = "FruitMenuUI"
+	gui.Name = "BloxFruitMenuUI"
 	gui.DisplayOrder = 999
 	gui.IgnoreGuiInset = true
 	gui.ResetOnSpawn = false
@@ -199,7 +254,7 @@ local function buildMenu()
 
 	local frame = Instance.new("Frame")
 	frame.Name = "Panel"
-	frame.Size = UDim2.new(0, 260, 0, 220)
+	frame.Size = UDim2.new(0, 265, 0, 255)
 	frame.Position = UDim2.new(0, 24, 0, 140)
 	frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 	frame.BorderSizePixel = 0
@@ -221,7 +276,7 @@ local function buildMenu()
 	title.Size = UDim2.new(1, -44, 1, 0)
 	title.Position = UDim2.new(0, 12, 0, 0)
 	title.BackgroundTransparency = 1
-	title.Text = "Fruit Menu"
+	title.Text = "Blox Fruit Hunter"
 	title.TextColor3 = Color3.fromRGB(245, 247, 255)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 14
@@ -247,26 +302,32 @@ local function buildMenu()
 	content.Parent = frame
 
 	local flyToggle = Instance.new("TextButton")
-	flyToggle.Size = UDim2.new(1, 0, 0, 36)
+	flyToggle.Size = UDim2.new(1, 0, 0, 34)
 	flyToggle.Position = UDim2.new(0, 0, 0, 0)
 	flyToggle.Font = Enum.Font.GothamBold
 	flyToggle.TextSize = 13
 	flyToggle.Parent = content
-
 	Instance.new("UICorner", flyToggle).CornerRadius = UDim.new(0, 7)
 
+	local pickupToggle = Instance.new("TextButton")
+	pickupToggle.Size = UDim2.new(1, 0, 0, 34)
+	pickupToggle.Position = UDim2.new(0, 0, 0, 40)
+	pickupToggle.Font = Enum.Font.GothamBold
+	pickupToggle.TextSize = 13
+	pickupToggle.Parent = content
+	Instance.new("UICorner", pickupToggle).CornerRadius = UDim.new(0, 7)
+
 	local espToggle = Instance.new("TextButton")
-	espToggle.Size = UDim2.new(1, 0, 0, 36)
-	espToggle.Position = UDim2.new(0, 0, 0, 44)
+	espToggle.Size = UDim2.new(1, 0, 0, 34)
+	espToggle.Position = UDim2.new(0, 0, 0, 80)
 	espToggle.Font = Enum.Font.GothamBold
 	espToggle.TextSize = 13
 	espToggle.Parent = content
-
 	Instance.new("UICorner", espToggle).CornerRadius = UDim.new(0, 7)
 
 	local speedText = Instance.new("TextLabel")
 	speedText.Size = UDim2.new(1, 0, 0, 20)
-	speedText.Position = UDim2.new(0, 0, 0, 88)
+	speedText.Position = UDim2.new(0, 0, 0, 120)
 	speedText.BackgroundTransparency = 1
 	speedText.TextColor3 = Color3.fromRGB(215, 220, 235)
 	speedText.Font = Enum.Font.GothamMedium
@@ -275,27 +336,25 @@ local function buildMenu()
 	speedText.Parent = content
 
 	local decSpeed = Instance.new("TextButton")
-	decSpeed.Size = UDim2.new(0.48, 0, 0, 30)
-	decSpeed.Position = UDim2.new(0, 0, 0, 112)
+	decSpeed.Size = UDim2.new(0.48, 0, 0, 28)
+	decSpeed.Position = UDim2.new(0, 0, 0, 144)
 	decSpeed.BackgroundColor3 = Color3.fromRGB(45, 50, 65)
 	decSpeed.Text = "-50 Скорость"
 	decSpeed.TextColor3 = Color3.fromRGB(255, 255, 255)
 	decSpeed.Font = Enum.Font.GothamBold
 	decSpeed.TextSize = 12
 	decSpeed.Parent = content
-
 	Instance.new("UICorner", decSpeed).CornerRadius = UDim.new(0, 7)
 
 	local incSpeed = Instance.new("TextButton")
-	incSpeed.Size = UDim2.new(0.48, 0, 0, 30)
-	incSpeed.Position = UDim2.new(0.52, 0, 0, 112)
+	incSpeed.Size = UDim2.new(0.48, 0, 0, 28)
+	incSpeed.Position = UDim2.new(0.52, 0, 0, 144)
 	incSpeed.BackgroundColor3 = Color3.fromRGB(45, 50, 65)
 	incSpeed.Text = "+50 Скорость"
 	incSpeed.TextColor3 = Color3.fromRGB(255, 255, 255)
 	incSpeed.Font = Enum.Font.GothamBold
 	incSpeed.TextSize = 12
 	incSpeed.Parent = content
-
 	Instance.new("UICorner", incSpeed).CornerRadius = UDim.new(0, 7)
 
 	local statusText = Instance.new("TextLabel")
@@ -306,12 +365,15 @@ local function buildMenu()
 	statusText.Font = Enum.Font.Gotham
 	statusText.TextSize = 11
 	statusText.TextXAlignment = Enum.TextXAlignment.Left
-	statusText.Text = "Фрукт: не найден"
+	statusText.Text = "Blox Fruit: не найден"
 	statusText.Parent = content
 
 	local function renderButtons()
 		flyToggle.Text = Settings.AutoFly and "Полёт к фрукту: ВКЛ" or "Полёт к фрукту: ВЫКЛ"
 		flyToggle.BackgroundColor3 = Settings.AutoFly and Color3.fromRGB(38, 145, 82) or Color3.fromRGB(55, 58, 72)
+
+		pickupToggle.Text = Settings.AutoPickup and "Автоподбор: ВКЛ" or "Автоподбор: ВЫКЛ"
+		pickupToggle.BackgroundColor3 = Settings.AutoPickup and Color3.fromRGB(175, 115, 30) or Color3.fromRGB(55, 58, 72)
 
 		espToggle.Text = Settings.ESP and "ESP фруктов: ВКЛ" or "ESP фруктов: ВЫКЛ"
 		espToggle.BackgroundColor3 = Settings.ESP and Color3.fromRGB(52, 102, 195) or Color3.fromRGB(55, 58, 72)
@@ -326,11 +388,16 @@ local function buildMenu()
 	flyToggle.MouseButton1Click:Connect(function()
 		Settings.AutoFly = not Settings.AutoFly
 		if not Settings.AutoFly then
-			currentTargetPart = nil
+			currentTarget = nil
 			if player.Character then
 				setNoClip(player.Character, false)
 			end
 		end
+		renderButtons()
+	end)
+
+	pickupToggle.MouseButton1Click:Connect(function()
+		Settings.AutoPickup = not Settings.AutoPickup
 		renderButtons()
 	end)
 
@@ -353,7 +420,7 @@ local function buildMenu()
 	minBtn.MouseButton1Click:Connect(function()
 		collapsed = not collapsed
 		content.Visible = not collapsed
-		frame.Size = collapsed and UDim2.new(0, 260, 0, 36) or UDim2.new(0, 260, 0, 220)
+		frame.Size = collapsed and UDim2.new(0, 265, 0, 36) or UDim2.new(0, 265, 0, 255)
 		minBtn.Text = collapsed and "+" or "-"
 	end)
 
@@ -369,12 +436,7 @@ end
 
 local statusLabel = buildMenu()
 
--- Полёт срабатывает только когда включён AutoFly и есть валидный фрукт
 RunService.Heartbeat:Connect(function(dt)
-	if not Settings.AutoFly then
-		return
-	end
-
 	local character = player.Character
 	local rootPart = character and character:FindFirstChild("HumanoidRootPart")
 	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -383,18 +445,31 @@ RunService.Heartbeat:Connect(function(dt)
 		return
 	end
 
-	if not currentTargetPart or not currentTargetPart.Parent or not currentTargetPart:IsDescendantOf(workspace) then
-		currentTargetPart = nil
-		setNoClip(character, false)
+	if not currentTarget or not currentTarget.Part or not currentTarget.Part.Parent or not currentTarget.Part:IsDescendantOf(workspace) then
+		currentTarget = nil
+		if Settings.AutoFly then
+			setNoClip(character, false)
+		end
 		return
 	end
 
-	local targetPosition = currentTargetPart.Position + Vector3.new(0, 1.5, 0)
+	local targetPosition = currentTarget.Part.Position
 	local delta = targetPosition - rootPart.Position
 	local distance = delta.Magnitude
 
+	-- Если уже рядом с фруктом — пытаемся подобрать его
+	if distance <= Settings.ArriveDistance + 2.5 then
+		tryPickupFruit(currentTarget.Instance, currentTarget.Part, rootPart)
+	end
+
+	if not Settings.AutoFly then
+		return
+	end
+
 	if distance <= Settings.ArriveDistance then
 		setNoClip(character, false)
+		-- Лёгкое смещение на месте, чтобы гарантированно задеть TouchTransmitter
+		rootPart.CFrame = CFrame.new(targetPosition)
 		return
 	end
 
@@ -406,7 +481,6 @@ RunService.Heartbeat:Connect(function(dt)
 	rootPart.CFrame = CFrame.lookAt(nextPos, targetPosition)
 end)
 
--- Поиск фруктов и обновление статуса/ESP
 task.spawn(function()
 	while true do
 		task.wait(Settings.ScanRate)
@@ -415,17 +489,17 @@ task.spawn(function()
 		local rootPart = character and character:FindFirstChild("HumanoidRootPart")
 
 		if rootPart then
-			local fruitPart, fruitName, dist = findClosestFruit(rootPart.Position)
-			currentTargetPart = fruitPart
+			local best = findClosestBloxFruit(rootPart.Position)
+			currentTarget = best
 
-			if fruitPart and fruitName then
-				statusLabel.Text = string.format("Фрукт: %s (%dm)", fruitName, math.floor(dist))
+			if best then
+				statusLabel.Text = string.format("Fruit: %s (%dm)", best.Name, math.floor(best.Distance))
 			else
-				statusLabel.Text = "Фрукт: не найден"
+				statusLabel.Text = "Blox Fruit: не найден"
 			end
 		else
-			currentTargetPart = nil
-			statusLabel.Text = "Фрукт: ждём персонажа"
+			currentTarget = nil
+			statusLabel.Text = "Blox Fruit: ждём персонажа"
 		end
 	end
 end)
