@@ -14,7 +14,7 @@ local Config = {
 	MaxSpeed = 600,
 	FruitScanInterval = 3.0,
 	DistanceUpdateInterval = 0.25,
-	AttackDelay = 0.08, -- задержка между ударами в сек (меньше = быстрее)
+	AttackDelay = 0.08,
 	MinAttackDelay = 0.03,
 	MaxAttackDelay = 0.50,
 	AttackRange = 30,
@@ -35,7 +35,7 @@ local State = {
 	LastTweenTarget = nil,
 	NoclipConn = nil,
 	CachedCollidableParts = {},
-	ActiveFruits = {}, -- [canonicalName] = { instance = Instance, part = BasePart, lastDist = number }
+	ActiveFruits = {},
 	SortedFruitNames = {},
 	LastScanTime = 0,
 	PendingRescanAt = nil,
@@ -75,7 +75,6 @@ if LocalPlayer.Character then
 	rebuildCollidableCache(LocalPlayer.Character)
 end
 
--- Приводим "Blade Fruit", "Blade-Fruit", "Blade [Fruit]" и "Blade" к единому имени "Blade"
 local function canonicalFruitName(rawName)
 	if typeof(rawName) ~= "string" then return "" end
 	local s = rawName:gsub("^%s+", ""):gsub("%s+$", "")
@@ -381,7 +380,7 @@ local function syncFruitESP(pGui)
 	end
 end
 
--- ==================== КАМЕРА И FAST ATTACK (БЕЗ ПЕРЕХВАТА СЛОТОВ И БЕЗ МАГНИТА) ====================
+-- ==================== КАМЕРА И FAST ATTACK (БЕЗ ПЕРЕКЛЮЧЕНИЯ ИНВЕНТАРЯ И МАГНИТА) ====================
 local function stopCameraShake()
 	if not Config.NoCameraShake then return end
 	local utilFolder = ReplicatedStorage:FindFirstChild("Util")
@@ -404,11 +403,6 @@ local function findNetRemotes()
 	local regHit = remotesFolder and remotesFolder:FindFirstChild("RE/RegisterHit", true)
 		or ReplicatedStorage:FindFirstChild("RE/RegisterHit", true)
 	return regAttack, regHit
-end
-
-local function getEquippedTool(char)
-	if not char then return nil end
-	return char:FindFirstChildOfClass("Tool")
 end
 
 local function ensureBuso(char)
@@ -461,7 +455,7 @@ local function executeFastAttackCycle()
 	ensureBuso(char)
 
 	if not Config.FastAttack then return end
-	local tool = getEquippedTool(char)
+	local tool = char:FindFirstChildOfClass("Tool")
 	if not tool then return end
 
 	local targets = collectHitParts(hrp, Config.AttackRange)
@@ -494,9 +488,6 @@ do
 	RunService.Heartbeat:Connect(function()
 		if Config.FastAttack or Config.NoCameraShake then
 			stopCameraShake()
-		end
-		if typeof(t55) == "table" and typeof(t55.Execute) == "function" then
-			pcall(t55.Execute)
 		end
 	end)
 end
@@ -623,7 +614,7 @@ local function createTabbedUI()
 	title.Size = UDim2.new(1, -16, 0, 24)
 	title.Position = UDim2.new(0, 8, 0, 6)
 	title.BackgroundTransparency = 1
-	title.Text = "Fruits & Combat | Full"
+	title.Text = "Fruits & Combat | Stable"
 	title.TextColor3 = Color3.fromRGB(255, 220, 90)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 14
@@ -907,7 +898,7 @@ local function createTabbedUI()
 	combatNote.Font = Enum.Font.Gotham
 	combatNote.TextSize = 11
 	combatNote.TextWrapped = true
-	combatNote.Text = "Магнит отключён. Скиллы и смена слотов не перехватываются."
+	combatNote.Text = "Магнит и переключение инвентаря отключены."
 	combatNote.Parent = combatPage
 	Instance.new("UICorner", combatNote).CornerRadius = UDim.new(0, 6)
 
