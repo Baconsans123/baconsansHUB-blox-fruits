@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
@@ -8,8 +9,10 @@ local LocalPlayer = Players.LocalPlayer
 -- ==================== НАСТРОЙКИ ====================
 local Config = {
 	TweenSpeed = 260,
-	FruitScanInterval = 1.5, -- сек между проверками карты
-	DistanceUpdateInterval = 0.15, -- сек между обновлением дистанции
+	MinSpeed = 50,
+	MaxSpeed = 500,
+	FruitScanInterval = 1.5,
+	DistanceUpdateInterval = 0.15,
 	FruitESP = true,
 	AutoCollectFruit = true,
 }
@@ -20,7 +23,7 @@ local State = {
 	FlyingToFruit = false,
 	CurrentTween = nil,
 	NoclipConn = nil,
-	ActiveFruits = {}, -- [name] = { instance = Instance, part = BasePart, lastDist = number }
+	ActiveFruits = {},
 	SortedFruitNames = {},
 	LastScanTime = 0,
 	LastDistTime = 0,
@@ -72,10 +75,9 @@ local function isFruitInstance(obj)
 	if not obj or not obj.Parent then return false end
 	if isExcludedName(obj.Name) then return false end
 
-	-- Игнорируем фрукты, которые уже лежат у игроков в Backpack или Character
 	local ancestor = obj.Parent
 	while ancestor do
-		if ancestor:IsA("Backpack") or ancestor:IsA("Model") and Players:GetPlayerFromCharacter(ancestor) then
+		if ancestor:IsA("Backpack") or (ancestor:IsA("Model") and Players:GetPlayerFromCharacter(ancestor)) then
 			return false
 		end
 		ancestor = ancestor.Parent
@@ -297,7 +299,7 @@ local function syncFruitESP()
 	end
 end
 
--- ==================== МЕНЮ ФРУКТОВ ====================
+-- ==================== МЕНЮ ФРУКТОВ + ПОЛЗУНОК СКОРОСТИ ====================
 local function createFruitOnlyUI()
 	local pGui = LocalPlayer:WaitForChild("PlayerGui")
 	local old = pGui:FindFirstChild("FruitOnlyMenu")
@@ -309,8 +311,8 @@ local function createFruitOnlyUI()
 	screenGui.Parent = pGui
 
 	local main = Instance.new("Frame")
-	main.Size = UDim2.new(0, 300, 0, 350)
-	main.Position = UDim2.new(0, 20, 0.5, -175)
+	main.Size = UDim2.new(0, 304, 0, 392)
+	main.Position = UDim2.new(0, 20, 0.5, -196)
 	main.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
 	main.BorderSizePixel = 0
 	main.Active = true
@@ -319,7 +321,7 @@ local function createFruitOnlyUI()
 	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
 
 	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, -16, 0, 28)
+	title.Size = UDim2.new(1, -16, 0, 26)
 	title.Position = UDim2.new(0, 8, 0, 6)
 	title.BackgroundTransparency = 1
 	title.Text = "Fruits Only | Авто-скан и полёт"
@@ -330,8 +332,8 @@ local function createFruitOnlyUI()
 	title.Parent = main
 
 	local statusLabel = Instance.new("TextLabel")
-	statusLabel.Size = UDim2.new(1, -16, 0, 20)
-	statusLabel.Position = UDim2.new(0, 8, 0, 34)
+	statusLabel.Size = UDim2.new(1, -16, 0, 18)
+	statusLabel.Position = UDim2.new(0, 8, 0, 32)
 	statusLabel.BackgroundTransparency = 1
 	statusLabel.Text = "Фруктов на карте: 0"
 	statusLabel.TextColor3 = Color3.fromRGB(180, 190, 205)
@@ -341,8 +343,8 @@ local function createFruitOnlyUI()
 	statusLabel.Parent = main
 
 	local distLabel = Instance.new("TextLabel")
-	distLabel.Size = UDim2.new(1, -16, 0, 20)
-	distLabel.Position = UDim2.new(0, 8, 0, 54)
+	distLabel.Size = UDim2.new(1, -16, 0, 18)
+	distLabel.Position = UDim2.new(0, 8, 0, 50)
 	distLabel.BackgroundTransparency = 1
 	distLabel.Text = "Дистанция: —"
 	distLabel.TextColor3 = Color3.fromRGB(120, 220, 170)
@@ -351,9 +353,91 @@ local function createFruitOnlyUI()
 	distLabel.TextXAlignment = Enum.TextXAlignment.Left
 	distLabel.Parent = main
 
+	-- Блок ползунка скорости полёта
+	local sliderBox = Instance.new("Frame")
+	sliderBox.Size = UDim2.new(1, -16, 0, 42)
+	sliderBox.Position = UDim2.new(0, 8, 0, 72)
+	sliderBox.BackgroundColor3 = Color3.fromRGB(28, 31, 38)
+	sliderBox.BorderSizePixel = 0
+	sliderBox.Parent = main
+	Instance.new("UICorner", sliderBox).CornerRadius = UDim.new(0, 6)
+
+	local speedLabel = Instance.new("TextLabel")
+	speedLabel.Size = UDim2.new(1, -12, 0, 18)
+	speedLabel.Position = UDim2.new(0, 6, 0, 2)
+	speedLabel.BackgroundTransparency = 1
+	speedLabel.Text = "Скорость полёта: " .. Config.TweenSpeed
+	speedLabel.TextColor3 = Color3.fromRGB(235, 240, 250)
+	speedLabel.Font = Enum.Font.GothamSemibold
+	speedLabel.TextSize = 11
+	speedLabel.TextXAlignment = Enum.TextXAlignment.Left
+	speedLabel.Parent = sliderBox
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(1, -16, 0, 8)
+	track.Position = UDim2.new(0, 8, 0, 25)
+	track.BackgroundColor3 = Color3.fromRGB(48, 54, 66)
+	track.BorderSizePixel = 0
+	track.Parent = sliderBox
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+	local initRatio = math.clamp((Config.TweenSpeed - Config.MinSpeed) / (Config.MaxSpeed - Config.MinSpeed), 0, 1)
+
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.new(initRatio, 0, 1, 0)
+	fill.BackgroundColor3 = Color3.fromRGB(70, 145, 235)
+	fill.BorderSizePixel = 0
+	fill.Parent = track
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+	local knob = Instance.new("TextButton")
+	knob.Size = UDim2.new(0, 16, 0, 16)
+	knob.Position = UDim2.new(initRatio, -8, 0.5, -8)
+	knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	knob.Text = ""
+	knob.AutoButtonColor = false
+	knob.Parent = track
+	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+	local draggingSlider = false
+
+	local function updateSpeedFromX(inputX)
+		local absPos = track.AbsolutePosition.X
+		local absSize = math.max(track.AbsoluteSize.X, 1)
+		local ratio = math.clamp((inputX - absPos) / absSize, 0, 1)
+		local newSpeed = math.floor(Config.MinSpeed + ratio * (Config.MaxSpeed - Config.MinSpeed) + 0.5)
+		Config.TweenSpeed = newSpeed
+		local snappedRatio = (newSpeed - Config.MinSpeed) / (Config.MaxSpeed - Config.MinSpeed)
+		fill.Size = UDim2.new(snappedRatio, 0, 1, 0)
+		knob.Position = UDim2.new(snappedRatio, -8, 0.5, -8)
+		speedLabel.Text = "Скорость полёта: " .. newSpeed
+	end
+
+	local function beginDrag(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingSlider = true
+			updateSpeedFromX(input.Position.X)
+		end
+	end
+
+	knob.InputBegan:Connect(beginDrag)
+	track.InputBegan:Connect(beginDrag)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if draggingSlider and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			updateSpeedFromX(input.Position.X)
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingSlider = false
+		end
+	end)
+
 	local espBtn = Instance.new("TextButton")
-	espBtn.Size = UDim2.new(1, -16, 0, 28)
-	espBtn.Position = UDim2.new(0, 8, 0, 78)
+	espBtn.Size = UDim2.new(1, -16, 0, 26)
+	espBtn.Position = UDim2.new(0, 8, 0, 120)
 	espBtn.Font = Enum.Font.GothamSemibold
 	espBtn.TextSize = 12
 	espBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -374,7 +458,7 @@ local function createFruitOnlyUI()
 
 	local flyBtn = Instance.new("TextButton")
 	flyBtn.Size = UDim2.new(0.49, -10, 0, 28)
-	flyBtn.Position = UDim2.new(0, 8, 0, 112)
+	flyBtn.Position = UDim2.new(0, 8, 0, 152)
 	flyBtn.BackgroundColor3 = Color3.fromRGB(46, 139, 87)
 	flyBtn.Text = "Лететь к фрукту"
 	flyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -385,7 +469,7 @@ local function createFruitOnlyUI()
 
 	local stopBtn = Instance.new("TextButton")
 	stopBtn.Size = UDim2.new(0.49, -10, 0, 28)
-	stopBtn.Position = UDim2.new(0.51, 2, 0, 112)
+	stopBtn.Position = UDim2.new(0.51, 2, 0, 152)
 	stopBtn.BackgroundColor3 = Color3.fromRGB(155, 52, 52)
 	stopBtn.Text = "Стоп полёт"
 	stopBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -395,8 +479,8 @@ local function createFruitOnlyUI()
 	Instance.new("UICorner", stopBtn).CornerRadius = UDim.new(0, 6)
 
 	local scroll = Instance.new("ScrollingFrame")
-	scroll.Size = UDim2.new(1, -16, 1, -154)
-	scroll.Position = UDim2.new(0, 8, 0, 146)
+	scroll.Size = UDim2.new(1, -16, 1, -194)
+	scroll.Position = UDim2.new(0, 8, 0, 186)
 	scroll.BackgroundColor3 = Color3.fromRGB(15, 17, 21)
 	scroll.BorderSizePixel = 0
 	scroll.ScrollBarThickness = 5
