@@ -1,7 +1,6 @@
 local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local RunService = game:GetService("RunService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
@@ -9,14 +8,10 @@ local LocalPlayer = Players.LocalPlayer
 -- ==================== НАСТРОЙКИ ====================
 local Config = {
 	TweenSpeed = 260,
-	FruitScanInterval = 1.5, -- сек между полными проверками карты
+	FruitScanInterval = 1.5, -- сек между проверками карты
 	DistanceUpdateInterval = 0.15, -- сек между обновлением дистанции
 	FruitESP = true,
-	PlayerESP = true,
-	AutoFarmNearest = false,
 	AutoCollectFruit = true,
-	AutoHaki = true,
-	FastAttack = true,
 }
 
 -- ==================== СОСТОЯНИЕ И КЭШ ====================
@@ -30,18 +25,7 @@ local State = {
 	LastScanTime = 0,
 	LastDistTime = 0,
 	FruitESPGuis = {},
-	PlayerESPGuis = {},
 }
-
-local function safeRequire(inst)
-	if not inst then return nil end
-	local ok, res = pcall(require, inst)
-	return ok and res or nil
-end
-
-local MagnetEvent26 = safeRequire(
-	ReplicatedStorage:FindFirstChild("EventConfig") and ReplicatedStorage.EventConfig:FindFirstChild("MagnetEvent26")
-)
 
 -- ==================== БАЗОВЫЕ ХЕЛПЕРЫ ====================
 local function getCharacterParts()
@@ -74,14 +58,40 @@ local function getTargetPart(obj)
 	return nil
 end
 
+local function isExcludedName(name)
+	local lower = string.lower(name)
+	return lower:find("dealer", 1, true)
+		or lower:find("gacha", 1, true)
+		or lower:find("shop", 1, true)
+		or lower:find("npc", 1, true)
+		or lower:find("quest", 1, true)
+		or lower:find("remover", 1, true)
+end
+
 local function isFruitInstance(obj)
 	if not obj or not obj.Parent then return false end
-	if obj:IsA("Tool") and (obj.Name:find("Fruit") or obj:FindFirstChild("Fruit") or obj:FindFirstChild("EatRemote")) then
-		return true
+	if isExcludedName(obj.Name) then return false end
+
+	-- Игнорируем фрукты, которые уже лежат у игроков в Backpack или Character
+	local ancestor = obj.Parent
+	while ancestor do
+		if ancestor:IsA("Backpack") or ancestor:IsA("Model") and Players:GetPlayerFromCharacter(ancestor) then
+			return false
+		end
+		ancestor = ancestor.Parent
 	end
-	if obj:IsA("Model") and obj.Name:find("Fruit") and obj:FindFirstChildWhichIsA("BasePart", true) then
-		return true
+
+	if obj:IsA("Tool") then
+		local hasFruitMarker = obj.Name:find("Fruit")
+			or obj:FindFirstChild("EatRemote") ~= nil
+			or obj:FindFirstChild("Fruit") ~= nil
+		return hasFruitMarker and getTargetPart(obj) ~= nil
 	end
+
+	if obj:IsA("Model") and obj.Name:find("Fruit") then
+		return getTargetPart(obj) ~= nil
+	end
+
 	return false
 end
 
@@ -200,7 +210,6 @@ local function scanFruitsNow()
 	State.SortedFruitNames = nextNames
 	State.LastScanTime = os.clock()
 
-	-- Если выбранный фрукт исчез с карты, сбрасываем выбор
 	if State.SelectedFruit and not State.ActiveFruits[State.SelectedFruit] then
 		State.SelectedFruit = nil
 		if State.FlyingToFruit then
@@ -211,7 +220,6 @@ local function scanFruitsNow()
 	return nextMap, nextNames
 end
 
--- Точечный рескан при появлении/удалении объектов в Workspace
 Workspace.DescendantAdded:Connect(function(desc)
 	if isFruitInstance(desc) then
 		task.delay(0.1, function()
@@ -228,19 +236,19 @@ Workspace.DescendantRemoving:Connect(function(desc)
 	end
 end)
 
--- ==================== ESP (ФРУКТЫ И ИГРОКИ) ====================
-local function clearESPTable(tbl)
-	for key, gui in pairs(tbl) do
+-- ==================== ESP ТОЛЬКО НА ФРУКТЫ ====================
+local function clearFruitESP()
+	for key, gui in pairs(State.FruitESPGuis) do
 		pcall(function() gui:Destroy() end)
-		tbl[key] = nil
+		State.FruitESPGuis[key] = nil
 	end
 end
 
-local function createBillboardESP(adornee, text, color)
+local function createFruitBillboard(adornee, text)
 	if not adornee then return nil end
 	local bg = Instance.new("BillboardGui")
 	bg.Adornee = adornee
-	bg.Size = UDim2.new(0, 170, 0, 36)
+	bg.Size = UDim2.new(0, 170, 0, 32)
 	bg.StudsOffset = Vector3.new(0, 2.5, 0)
 	bg.AlwaysOnTop = true
 
@@ -249,7 +257,7 @@ local function createBillboardESP(adornee, text, color)
 	lbl.Size = UDim2.new(1, 0, 1, 0)
 	lbl.BackgroundTransparency = 1
 	lbl.Text = text
-	lbl.TextColor3 = color
+	lbl.TextColor3 = Color3.fromRGB(255, 220, 90)
 	lbl.TextStrokeTransparency = 0.25
 	lbl.Font = Enum.Font.GothamBold
 	lbl.TextSize = 12
@@ -260,7 +268,7 @@ end
 
 local function syncFruitESP()
 	if not Config.FruitESP then
-		clearESPTable(State.FruitESPGuis)
+		clearFruitESP()
 		return
 	end
 
@@ -268,20 +276,15 @@ local function syncFruitESP()
 	for name, info in pairs(State.ActiveFruits) do
 		if info.part and info.part.Parent then
 			validKeys[name] = true
+			local txt = string.format("%s [%.0fm]", name, info.lastDist)
 			local existing = State.FruitESPGuis[name]
 			if not existing or not existing.Parent then
-				existing = createBillboardESP(
-					info.part,
-					string.format("%s [%.0fm]", name, info.lastDist),
-					Color3.fromRGB(255, 220, 90)
-				)
+				existing = createFruitBillboard(info.part, txt)
 				State.FruitESPGuis[name] = existing
 			else
 				existing.Adornee = info.part
 				local lbl = existing:FindFirstChild("Label")
-				if lbl then
-					lbl.Text = string.format("%s [%.0fm]", name, info.lastDist)
-				end
+				if lbl then lbl.Text = txt end
 			end
 		end
 	end
@@ -294,126 +297,20 @@ local function syncFruitESP()
 	end
 end
 
-local function syncPlayerESP()
-	if not Config.PlayerESP then
-		clearESPTable(State.PlayerESPGuis)
-		return
-	end
-
-	local _, myHrp = getCharacterParts()
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= LocalPlayer and plr.Character then
-			local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
-			local hum = plr.Character:FindFirstChildOfClass("Humanoid")
-			if hrp and hum and hum.Health > 0 then
-				local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
-				local txt = string.format("%s | %.0f HP | %.0fm", plr.DisplayName, hum.Health, dist)
-				local gui = State.PlayerESPGuis[plr.UserId]
-				if not gui or not gui.Parent then
-					gui = createBillboardESP(hrp, txt, Color3.fromRGB(255, 110, 110))
-					State.PlayerESPGuis[plr.UserId] = gui
-				else
-					gui.Adornee = hrp
-					local lbl = gui:FindFirstChild("Label")
-					if lbl then lbl.Text = txt end
-				end
-			elseif State.PlayerESPGuis[plr.UserId] then
-				pcall(function() State.PlayerESPGuis[plr.UserId]:Destroy() end)
-				State.PlayerESPGuis[plr.UserId] = nil
-			end
-		end
-	end
-end
-
--- ==================== АВТО-ФАРМ И АВТО-ХАКИ ====================
-local function equipBestWeapon()
-	local char = LocalPlayer.Character
-	if not char then return nil end
-	local equipped = char:FindFirstChildOfClass("Tool")
-	if equipped then return equipped end
-
-	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-	if backpack then
-		for _, tool in ipairs(backpack:GetChildren()) do
-			if tool:IsA("Tool") and tool.ToolTip ~= "Blox Fruit" then
-				tool.Parent = char
-				return tool
-			end
-		end
-	end
-	return nil
-end
-
-local function findNearestEnemy(maxRange)
-	local _, hrp = getCharacterParts()
-	if not hrp then return nil, math.huge end
-
-	local enemiesFolder = Workspace:FindFirstChild("Enemies")
-	if not enemiesFolder then return nil, math.huge end
-
-	local bestModel, bestDist = nil, maxRange or 250
-	for _, mob in ipairs(enemiesFolder:GetChildren()) do
-		if mob:IsA("Model") then
-			local mHrp = mob:FindFirstChild("HumanoidRootPart")
-			local mHum = mob:FindFirstChildOfClass("Humanoid")
-			if mHrp and mHum and mHum.Health > 0 then
-				local d = (mHrp.Position - hrp.Position).Magnitude
-				if d < bestDist then
-					bestDist = d
-					bestModel = mob
-				end
-			end
-		end
-	end
-	return bestModel, bestDist
-end
-
-task.spawn(function()
-	while true do
-		task.wait(0.35)
-		local char, hrp, hum = getCharacterParts()
-		if char and hrp and hum and hum.Health > 0 then
-			if Config.AutoHaki and not char:FindFirstChild("HasBuso") then
-				local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-				local commF = remotes and remotes:FindFirstChild("CommF_")
-				if commF then
-					pcall(function() commF:InvokeServer("Buso") end)
-				end
-			end
-
-			if Config.AutoFarmNearest and not State.FlyingToFruit then
-				local mob, dist = findNearestEnemy(350)
-				if mob then
-					local mHrp = mob:FindFirstChild("HumanoidRootPart")
-					local tool = equipBestWeapon()
-					if mHrp then
-						if dist > 10 then
-							flyToPosition(mHrp.Position + Vector3.new(0, 8, 0))
-						end
-						if Config.FastAttack and tool and dist <= 18 then
-							pcall(function() tool:Activate() end)
-						end
-					end
-				end
-			end
-		end
-	end
-end)
-
--- ==================== ИНТЕРФЕЙС ====================
-local function createMainUI()
+-- ==================== МЕНЮ ФРУКТОВ ====================
+local function createFruitOnlyUI()
 	local pGui = LocalPlayer:WaitForChild("PlayerGui")
-	local old = pGui:FindFirstChild("BananaSolaraHub")
+	local old = pGui:FindFirstChild("FruitOnlyMenu")
 	if old then old:Destroy() end
 
 	local screenGui = Instance.new("ScreenGui")
-	screenGui.Name = "BananaSolaraHub"
+	screenGui.Name = "FruitOnlyMenu"
 	screenGui.ResetOnSpawn = false
 	screenGui.Parent = pGui
 
 	local main = Instance.new("Frame")
-	main.Size = UDim2.new(0, 320, 0, 420)
-	main.Position = UDim2.new(0, 20, 0.5, -210)
+	main.Size = UDim2.new(0, 300, 0, 350)
+	main.Position = UDim2.new(0, 20, 0.5, -175)
 	main.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
 	main.BorderSizePixel = 0
 	main.Active = true
@@ -425,23 +322,23 @@ local function createMainUI()
 	title.Size = UDim2.new(1, -16, 0, 28)
 	title.Position = UDim2.new(0, 8, 0, 6)
 	title.BackgroundTransparency = 1
-	title.Text = "Banana Hub (Solara) | Fruits & ESP"
+	title.Text = "Fruits Only | Авто-скан и полёт"
 	title.TextColor3 = Color3.fromRGB(255, 220, 90)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 14
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.Parent = main
 
-	local fruitStatus = Instance.new("TextLabel")
-	fruitStatus.Size = UDim2.new(1, -16, 0, 20)
-	fruitStatus.Position = UDim2.new(0, 8, 0, 34)
-	fruitStatus.BackgroundTransparency = 1
-	fruitStatus.Text = "Авто-поиск фруктов..."
-	fruitStatus.TextColor3 = Color3.fromRGB(180, 190, 205)
-	fruitStatus.Font = Enum.Font.Gotham
-	fruitStatus.TextSize = 12
-	fruitStatus.TextXAlignment = Enum.TextXAlignment.Left
-	fruitStatus.Parent = main
+	local statusLabel = Instance.new("TextLabel")
+	statusLabel.Size = UDim2.new(1, -16, 0, 20)
+	statusLabel.Position = UDim2.new(0, 8, 0, 34)
+	statusLabel.BackgroundTransparency = 1
+	statusLabel.Text = "Фруктов на карте: 0"
+	statusLabel.TextColor3 = Color3.fromRGB(180, 190, 205)
+	statusLabel.Font = Enum.Font.Gotham
+	statusLabel.TextSize = 12
+	statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	statusLabel.Parent = main
 
 	local distLabel = Instance.new("TextLabel")
 	distLabel.Size = UDim2.new(1, -16, 0, 20)
@@ -454,9 +351,30 @@ local function createMainUI()
 	distLabel.TextXAlignment = Enum.TextXAlignment.Left
 	distLabel.Parent = main
 
+	local espBtn = Instance.new("TextButton")
+	espBtn.Size = UDim2.new(1, -16, 0, 28)
+	espBtn.Position = UDim2.new(0, 8, 0, 78)
+	espBtn.Font = Enum.Font.GothamSemibold
+	espBtn.TextSize = 12
+	espBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	espBtn.Parent = main
+	Instance.new("UICorner", espBtn).CornerRadius = UDim.new(0, 6)
+
+	local function refreshEspBtn()
+		espBtn.BackgroundColor3 = Config.FruitESP and Color3.fromRGB(58, 105, 190) or Color3.fromRGB(40, 44, 54)
+		espBtn.Text = "Fruit ESP: " .. (Config.FruitESP and "ON" or "OFF")
+	end
+	refreshEspBtn()
+
+	espBtn.MouseButton1Click:Connect(function()
+		Config.FruitESP = not Config.FruitESP
+		refreshEspBtn()
+		syncFruitESP()
+	end)
+
 	local flyBtn = Instance.new("TextButton")
 	flyBtn.Size = UDim2.new(0.49, -10, 0, 28)
-	flyBtn.Position = UDim2.new(0, 8, 0, 80)
+	flyBtn.Position = UDim2.new(0, 8, 0, 112)
 	flyBtn.BackgroundColor3 = Color3.fromRGB(46, 139, 87)
 	flyBtn.Text = "Лететь к фрукту"
 	flyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -467,7 +385,7 @@ local function createMainUI()
 
 	local stopBtn = Instance.new("TextButton")
 	stopBtn.Size = UDim2.new(0.49, -10, 0, 28)
-	stopBtn.Position = UDim2.new(0.51, 2, 0, 80)
+	stopBtn.Position = UDim2.new(0.51, 2, 0, 112)
 	stopBtn.BackgroundColor3 = Color3.fromRGB(155, 52, 52)
 	stopBtn.Text = "Стоп полёт"
 	stopBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -476,50 +394,9 @@ local function createMainUI()
 	stopBtn.Parent = main
 	Instance.new("UICorner", stopBtn).CornerRadius = UDim.new(0, 6)
 
-	-- Переключатели остальных функций
-	local togglesFrame = Instance.new("Frame")
-	togglesFrame.Size = UDim2.new(1, -16, 0, 74)
-	togglesFrame.Position = UDim2.new(0, 8, 0, 114)
-	togglesFrame.BackgroundTransparency = 1
-	togglesFrame.Parent = main
-
-	local toggleGrid = Instance.new("UIGridLayout")
-	toggleGrid.CellSize = UDim2.new(0.49, -2, 0, 32)
-	toggleGrid.CellPadding = UDim2.new(0.02, 0, 0, 6)
-	toggleGrid.Parent = togglesFrame
-
-	local function makeToggle(labelText, keyName)
-		local btn = Instance.new("TextButton")
-		btn.Font = Enum.Font.GothamSemibold
-		btn.TextSize = 11
-		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-		btn.Parent = togglesFrame
-		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-
-		local function refreshVisual()
-			local active = Config[keyName]
-			btn.BackgroundColor3 = active and Color3.fromRGB(58, 105, 190) or Color3.fromRGB(40, 44, 54)
-			btn.Text = string.format("%s: %s", labelText, active and "ON" or "OFF")
-		end
-		refreshVisual()
-
-		btn.MouseButton1Click:Connect(function()
-			Config[keyName] = not Config[keyName]
-			refreshVisual()
-			if keyName == "FruitESP" then syncFruitESP() end
-			if keyName == "PlayerESP" then syncPlayerESP() end
-		end)
-	end
-
-	makeToggle("Fruit ESP", "FruitESP")
-	makeToggle("Player ESP", "PlayerESP")
-	makeToggle("Auto Farm", "AutoFarmNearest")
-	makeToggle("Auto Haki", "AutoHaki")
-
-	-- Список доступных фруктов
 	local scroll = Instance.new("ScrollingFrame")
-	scroll.Size = UDim2.new(1, -16, 1, -200)
-	scroll.Position = UDim2.new(0, 8, 0, 194)
+	scroll.Size = UDim2.new(1, -16, 1, -154)
+	scroll.Position = UDim2.new(0, 8, 0, 146)
 	scroll.BackgroundColor3 = Color3.fromRGB(15, 17, 21)
 	scroll.BorderSizePixel = 0
 	scroll.ScrollBarThickness = 5
@@ -548,12 +425,12 @@ local function createMainUI()
 		table.clear(fruitButtons)
 
 		if #State.SortedFruitNames == 0 then
-			fruitStatus.Text = "Фруктов на карте нет (авто-проверка)"
+			statusLabel.Text = "Фруктов на карте нет (авто-проверка)"
 			scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 			return
 		end
 
-		fruitStatus.Text = string.format("Фруктов: %d | Выбор: %s", #State.SortedFruitNames, State.SelectedFruit or "нет")
+		statusLabel.Text = string.format("Фруктов: %d | Выбор: %s", #State.SortedFruitNames, State.SelectedFruit or "нет")
 
 		for i, name in ipairs(State.SortedFruitNames) do
 			local info = State.ActiveFruits[name]
@@ -623,7 +500,6 @@ local function createMainUI()
 		stepToFruit()
 	end)
 
-	-- Постоянный лёгкий цикл: авто-обновление наличия фруктов и замер дистанции
 	RunService.Heartbeat:Connect(function()
 		local now = os.clock()
 
@@ -655,7 +531,6 @@ local function createMainUI()
 			end
 
 			syncFruitESP()
-			syncPlayerESP()
 		end
 	end)
 
@@ -663,4 +538,4 @@ local function createMainUI()
 	refreshFruitButtons()
 end
 
-createMainUI()
+createFruitOnlyUI()
