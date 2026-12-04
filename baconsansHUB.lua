@@ -114,6 +114,14 @@ local State = {
 }
 
 -- ==================== БАЗОВЫЕ ХЕЛПЕРЫ ====================
+local function formatServerTime(seconds)
+	local total = math.max(0, math.floor(tonumber(seconds) or 0))
+	local hours = math.floor(total / 3600)
+	local mins = math.floor((total % 3600) / 60)
+	local secs = total % 60
+	return string.format("%02d:%02d:%02d", hours, mins, secs)
+end
+
 local function getCharacterParts()
 	local char = LocalPlayer.Character
 	if not char then return nil, nil, nil end
@@ -1068,11 +1076,15 @@ local function createTabbedUI()
 	main.Parent = screenGui
 	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
 
+	local function buildHeaderText()
+		return string.format("Fruits, Combat & Fly | %s | Srv: %s", CurrentSeaKey, formatServerTime(Workspace.DistributedGameTime))
+	end
+
 	local title = Instance.new("TextLabel")
 	title.Size = UDim2.new(1, -16, 0, 24)
 	title.Position = UDim2.new(0, 8, 0, 6)
 	title.BackgroundTransparency = 1
-	title.Text = "Fruits, Combat, Factory & Fly | " .. CurrentSeaKey
+	title.Text = buildHeaderText()
 	title.TextColor3 = Color3.fromRGB(255, 220, 90)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 12
@@ -1646,7 +1658,7 @@ local function createTabbedUI()
 		CurrentSeaKey = seaKey
 		CurrentSeaInfo = seaInfo
 		seaLabel.Text = "Море: " .. seaInfo.label
-		title.Text = "Fruits, Combat, Factory & Fly | " .. seaKey
+		title.Text = buildHeaderText()
 
 		for _, child in ipairs(islandScroll:GetChildren()) do
 			if child:IsA("TextButton") then
@@ -1756,6 +1768,8 @@ local function createTabbedUI()
 
 		if now - State.LastDistTime >= Config.DistanceUpdateInterval then
 			State.LastDistTime = now
+			title.Text = buildHeaderText()
+
 			local _, hrp = getCharacterParts()
 			if hrp then
 				for name, info in pairs(State.ActiveFruits) do
