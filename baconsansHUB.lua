@@ -121,9 +121,17 @@ local State = {
 	FactoryStatusText = "Фабрика: ожидание",
 	StockText = "Загрузка стока...",
 	FlightToken = 0,
+	UIConns = {},
 }
 
 local FACTORY_FALLBACK_POS = Vector3.new(425, 210, -430)
+
+local function clearUIConns()
+	for _, conn in ipairs(State.UIConns) do
+		pcall(function() conn:Disconnect() end)
+	end
+	table.clear(State.UIConns)
+end
 
 -- ==================== ВРЕМЯ СЕРВЕРА И ХЕЛПЕРЫ ====================
 local function getServerNow()
@@ -1319,22 +1327,26 @@ local function createSlider(parent, yPos, minVal, maxVal, initialVal, decimals, 
 	knob.InputBegan:Connect(onPress)
 	track.InputBegan:Connect(onPress)
 
-	UserInputService.InputChanged:Connect(function(input)
+	table.insert(State.UIConns, UserInputService.InputChanged:Connect(function(input)
 		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
 			applyFromX(input.Position.X)
 		end
-	end)
+	end))
 
-	UserInputService.InputEnded:Connect(function(input)
+	table.insert(State.UIConns, UserInputService.InputEnded:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-			saveConfig()
+			if dragging then
+				dragging = false
+				saveConfig()
+			end
 		end
-	end)
+	end))
 end
 
 -- ==================== ПОЛНЫЙ ИНТЕРФЕЙС С ВКЛАДКАМИ ====================
 local function createTabbedUI()
+	clearUIConns()
+
 	local pGui = LocalPlayer:WaitForChild("PlayerGui")
 	local old = pGui:FindFirstChild("FruitCombatTabbedMenu")
 	if old then old:Destroy() end
@@ -1345,94 +1357,109 @@ local function createTabbedUI()
 	local screenGui = Instance.new("ScreenGui")
 	screenGui.Name = "FruitCombatTabbedMenu"
 	screenGui.ResetOnSpawn = false
-	screenGui.IgnoreGuiInset = true
+	screenGui.IgnoreGuiInset = false
 	screenGui.Parent = pGui
 
 	local panelW, panelH = 360, 455
 	local main = Instance.new("Frame")
 	main.Size = UDim2.new(0, panelW, 0, panelH)
-	main.Position = UDim2.new(0, 16, 0, 70)
+	main.Position = UDim2.new(0, 16, 0, 60)
 	main.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
 	main.BorderSizePixel = 0
 	main.Active = true
 	main.Parent = screenGui
 	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
 
-	local function clampMainPosition()
-		local cam = Workspace.CurrentCamera
-		local viewSize = cam and cam.ViewportSize or Vector2.new(1280, 720)
-		local curW = main.AbsoluteSize.X > 0 and main.AbsoluteSize.X or panelW
-		local curH = main.AbsoluteSize.Y > 0 and main.AbsoluteSize.Y or panelH
-		local minX = 6
-		local minY = 6
-		local maxX = math.max(minX, viewSize.X - curW - 6)
-		local maxY = math.max(minY, viewSize.Y - curH - 6)
-		local x = math.clamp(main.AbsolutePosition.X, minX, maxX)
-		local y = math.clamp(main.AbsolutePosition.Y, minY, maxY)
-		main.Position = UDim2.new(0, x, 0, y)
-	end
-
-	local draggingWindow = false
-	local dragOffset = Vector2.zero
-	local minimized = false
-
-	main.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			draggingWindow = true
-			dragOffset = Vector2.new(input.Position.X, input.Position.Y) - main.AbsolutePosition
-		end
-	end)
-
-	UserInputService.InputChanged:Connect(function(input)
-		if draggingWindow and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			local targetPos = Vector2.new(input.Position.X, input.Position.Y) - dragOffset
-			main.Position = UDim2.new(0, targetPos.X, 0, targetPos.Y)
-			clampMainPosition()
-		end
-	end)
-
-	UserInputService.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			draggingWindow = false
-			clampMainPosition()
-		end
-	end)
+	local headerBar = Instance.new("Frame")
+	headerBar.Size = UDim2.new(1, 0, 0, 34)
+	headerBar.Position = UDim2.new(0, 0, 0, 0)
+	headerBar.BackgroundTransparency = 1
+	headerBar.Active = true
+	headerBar.Parent = main
 
 	local function buildHeaderText()
 		return string.format("Fruits & Combat | %s | %s", CurrentSeaKey, getServerClockText())
 	end
 
 	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, -46, 0, 24)
-	title.Position = UDim2.new(0, 8, 0, 6)
+	title.Size = UDim2.new(1, -46, 1, 0)
+	title.Position = UDim2.new(0, 8, 0, 0)
 	title.BackgroundTransparency = 1
 	title.Text = buildHeaderText()
 	title.TextColor3 = Color3.fromRGB(255, 220, 90)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 11
 	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.Parent = main
+	title.Parent = headerBar
 
 	local minBtn = Instance.new("TextButton")
 	minBtn.Size = UDim2.new(0, 26, 0, 22)
-	minBtn.Position = UDim2.new(1, -34, 0, 7)
+	minBtn.Position = UDim2.new(1, -34, 0.5, -11)
 	minBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 50)
 	minBtn.Text = "-"
 	minBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
 	minBtn.Font = Enum.Font.GothamBold
 	minBtn.TextSize = 14
-	minBtn.Parent = main
+	minBtn.Parent = headerBar
 	Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
+
+	local function clampMainPositionIfNeeded()
+		local cam = Workspace.CurrentCamera
+		local viewSize = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		local curW = main.AbsoluteSize.X > 0 and main.AbsoluteSize.X or panelW
+		local curH = main.AbsoluteSize.Y > 0 and main.AbsoluteSize.Y or panelH
+		local curPos = main.AbsolutePosition
+		local minX, minY = 4, 4
+		local maxX = math.max(minX, viewSize.X - curW - 4)
+		local maxY = math.max(minY, viewSize.Y - curH - 4)
+		local x = math.clamp(curPos.X, minX, maxX)
+		local y = math.clamp(curPos.Y, minY, maxY)
+		if math.abs(x - curPos.X) > 1 or math.abs(y - curPos.Y) > 1 then
+			main.Position = UDim2.new(0, x, 0, y)
+		end
+	end
+
+	-- Плавное перетаскивание за шапку (без дёрганий и перезаписи во время движения)
+	local draggingWindow = false
+	local dragStartMouse = Vector2.zero
+	local dragStartPos = UDim2.zero
+	local activeDragInput = nil
+	local minimized = false
+
+	headerBar.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingWindow = true
+			activeDragInput = input
+			dragStartMouse = Vector2.new(input.Position.X, input.Position.Y)
+			dragStartPos = main.AbsolutePosition
+		end
+	end)
+
+	table.insert(State.UIConns, UserInputService.InputChanged:Connect(function(input)
+		if not draggingWindow then return end
+		if input == activeDragInput or input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStartMouse
+			main.Position = UDim2.new(0, dragStartPos.X + delta.X, 0, dragStartPos.Y + delta.Y)
+		end
+	end))
+
+	table.insert(State.UIConns, UserInputService.InputEnded:Connect(function(input)
+		if draggingWindow and (input == activeDragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+			draggingWindow = false
+			activeDragInput = nil
+			clampMainPositionIfNeeded()
+		end
+	end))
 
 	local tabsBar = Instance.new("Frame")
 	tabsBar.Size = UDim2.new(1, -16, 0, 28)
-	tabsBar.Position = UDim2.new(0, 8, 0, 34)
+	tabsBar.Position = UDim2.new(0, 8, 0, 36)
 	tabsBar.BackgroundTransparency = 1
 	tabsBar.Parent = main
 
 	local pageContainer = Instance.new("Frame")
-	pageContainer.Size = UDim2.new(1, -16, 1, -72)
-	pageContainer.Position = UDim2.new(0, 8, 0, 68)
+	pageContainer.Size = UDim2.new(1, -16, 1, -74)
+	pageContainer.Position = UDim2.new(0, 8, 0, 70)
 	pageContainer.BackgroundTransparency = 1
 	pageContainer.Parent = main
 
@@ -1441,8 +1468,8 @@ local function createTabbedUI()
 		tabsBar.Visible = not minimized
 		pageContainer.Visible = not minimized
 		minBtn.Text = minimized and "+" or "-"
-		main.Size = minimized and UDim2.new(0, panelW, 0, 36) or UDim2.new(0, panelW, 0, panelH)
-		clampMainPosition()
+		main.Size = minimized and UDim2.new(0, panelW, 0, 34) or UDim2.new(0, panelW, 0, panelH)
+		clampMainPositionIfNeeded()
 	end)
 
 	local tabDefs = {
