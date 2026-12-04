@@ -5,17 +5,167 @@ local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
 
+-- Если GRP_Esp_Esp ещё не создана (например, запуск отдельным loadstring), создаём резервную панель
+local TargetGroup = GRP_Esp_Esp
+if not TargetGroup then
+	local pGui = LocalPlayer:WaitForChild("PlayerGui")
+	local old = pGui:FindFirstChild("StandaloneFruitEspUI")
+	if old then old:Destroy() end
+
+	local sg = Instance.new("ScreenGui")
+	sg.Name = "StandaloneFruitEspUI"
+	sg.ResetOnSpawn = false
+	sg.Parent = pGui
+
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.new(0, 240, 0, 230)
+	frame.Position = UDim2.new(0, 20, 0.5, -115)
+	frame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
+	frame.BorderSizePixel = 0
+	frame.Active = true
+	frame.Draggable = true
+	frame.Parent = sg
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 6)
+	layout.Parent = frame
+
+	local pad = Instance.new("UIPadding")
+	pad.PaddingTop = UDim.new(0, 8)
+	pad.PaddingLeft = UDim.new(0, 8)
+	pad.PaddingRight = UDim.new(0, 8)
+	pad.Parent = frame
+
+	local FallbackGroup = {}
+
+	function FallbackGroup:AddToggle(_, opts)
+		local state = opts.Default or false
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, 0, 0, 30)
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 12
+		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		btn.Parent = frame
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+		local function refresh()
+			btn.BackgroundColor3 = state and Color3.fromRGB(46, 139, 87) or Color3.fromRGB(42, 46, 56)
+			btn.Text = string.format("%s: %s", opts.Text, state and "ON" or "OFF")
+		end
+		refresh()
+
+		btn.MouseButton1Click:Connect(function()
+			state = not state
+			refresh()
+			if opts.Callback then
+				task.spawn(opts.Callback, state)
+			end
+		end)
+		if state and opts.Callback then
+			task.spawn(opts.Callback, state)
+		end
+		return { Value = state }
+	end
+
+	function FallbackGroup:AddSlider(_, opts)
+		local val = opts.Default or opts.Min or 100
+		local minV = opts.Min or 50
+		local maxV = opts.Max or 500
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, 0, 0, 30)
+		btn.BackgroundColor3 = Color3.fromRGB(34, 38, 48)
+		btn.Font = Enum.Font.GothamSemibold
+		btn.TextSize = 12
+		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		btn.Parent = frame
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+		local function refresh()
+			btn.Text = string.format("%s: %d (+25)", opts.Text, val)
+		end
+		refresh()
+
+		btn.MouseButton1Click:Connect(function()
+			val = val + 25
+			if val > maxV then val = minV end
+			refresh()
+			if opts.Callback then
+				task.spawn(opts.Callback, val)
+			end
+		end)
+		return { Value = val }
+	end
+
+	function FallbackGroup:AddButton(opts)
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, 0, 0, 30)
+		btn.BackgroundColor3 = Color3.fromRGB(65, 110, 195)
+		btn.Text = opts.Text or "Button"
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 12
+		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		btn.Parent = frame
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+		btn.MouseButton1Click:Connect(function()
+			if opts.Func then
+				task.spawn(opts.Func)
+			end
+		end)
+	end
+
+	function FallbackGroup:AddDropdown(_, opts)
+		local values = opts.Values or { "Nearest" }
+		local idx = (type(opts.Default) == "number") and opts.Default or 1
+		local current = values[idx] or values[1]
+
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(1, 0, 0, 30)
+		btn.BackgroundColor3 = Color3.fromRGB(34, 38, 48)
+		btn.Font = Enum.Font.GothamSemibold
+		btn.TextSize = 11
+		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		btn.Text = (opts.Text or "Fruit") .. ": " .. tostring(current)
+		btn.Parent = frame
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+		btn.MouseButton1Click:Connect(function()
+			if #values == 0 then return end
+			idx = (idx % #values) + 1
+			current = values[idx]
+			btn.Text = (opts.Text or "Fruit") .. ": " .. tostring(current)
+			if opts.Callback then
+				task.spawn(opts.Callback, current)
+			end
+		end)
+
+		local obj = {}
+		function obj:SetValues(newVals)
+			values = newVals or { "Nearest" }
+			idx = 1
+			current = values[1]
+			btn.Text = (opts.Text or "Fruit") .. ": " .. tostring(current)
+			if opts.Callback and current then
+				task.spawn(opts.Callback, current)
+			end
+		end
+		return obj
+	end
+
+	TargetGroup = FallbackGroup
+end
+
 -- Переменные состояния
 local DevilFruitESP = false
 local AutoTweenFruit = false
-local SelectedFruitName = nil
+local SelectedFruitName = "Nearest (Ближайший)"
 local FruitTweenSpeed = 280
 local Number = math.random(1000, 9999)
 
 local ActiveTween = nil
 local NoclipConn = nil
 
--- Проверка, что объект в workspace — именно фрукт с Handle
 local function isDevilFruitObj(v1)
 	if not v1 or not v1.Parent then return false end
 	if not (v1:IsA("Tool") or v1:IsA("Model")) then return false end
@@ -23,7 +173,6 @@ local function isDevilFruitObj(v1)
 	local handle = v1:FindFirstChild("Handle")
 	if not handle or not handle:IsA("BasePart") then return false end
 
-	-- Исключаем игроков и NPC
 	if v1:FindFirstChildOfClass("Humanoid") then return false end
 	if Players:GetPlayerFromCharacter(v1) then return false end
 
@@ -43,7 +192,6 @@ local function getCleanFruitName(v1)
 	return raw:gsub("%s*[Ff][Rr][Uu][Ii][Tt]%s*$", ""):gsub("^%s+", ""):gsub("%s+$", "")
 end
 
--- Твоя функция ESP по Handle
 local function DevEsp()
 	local char = LocalPlayer.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -54,7 +202,8 @@ local function DevEsp()
 				local handle = v1.Handle
 				local espName = "NameEsp" .. Number
 				local dist = hrp and math.floor((handle.Position - hrp.Position).Magnitude) or 0
-				local displayText = string.format("%s [ %dm ]", getCleanFruitName(v1), dist)
+				local clean = getCleanFruitName(v1)
+				local displayText = string.format("%s [ %dm ]", clean, dist)
 
 				local existing = handle:FindFirstChild(espName)
 				if not existing then
@@ -83,7 +232,7 @@ local function DevEsp()
 					local label = existing:FindFirstChild("TextLabel")
 					if label then
 						label.Text = displayText
-						label.TextColor3 = (SelectedFruitName == getCleanFruitName(v1))
+						label.TextColor3 = (SelectedFruitName == clean)
 							and Color3.fromRGB(80, 255, 170)
 							or Color3.fromRGB(255, 215, 65)
 					end
@@ -93,7 +242,6 @@ local function DevEsp()
 	end
 end
 
--- Сбор списка фруктов на карте
 local function getFruitNamesList()
 	local list = {}
 	local seen = {}
@@ -110,7 +258,6 @@ local function getFruitNamesList()
 	return list
 end
 
--- Поиск целевого фрукта в Workspace
 local function findTargetFruit()
 	local char = LocalPlayer.Character
 	local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -132,7 +279,6 @@ local function findTargetFruit()
 	return bestFruit
 end
 
--- Noclip и остановка полёта
 local function setNoclip(state)
 	if NoclipConn then
 		NoclipConn:Disconnect()
@@ -159,7 +305,6 @@ local function stopFruitTween()
 	setNoclip(false)
 end
 
--- Цикл плавного полёта к фрукту
 local function runFruitFlightLoop()
 	while AutoTweenFruit do
 		local char = LocalPlayer.Character
@@ -211,10 +356,7 @@ local function runFruitFlightLoop()
 	stopFruitTween()
 end
 
--- ==================== ЭЛЕМЕНТЫ МЕНЮ (ТВОЙ ШАБЛОН) ====================
-
--- 1. ESP на фрукты
-GRP_Esp_Esp:AddToggle("Esp_Fruit", {
+TargetGroup:AddToggle("Esp_Fruit", {
 	Text = "Esp Fruit",
 	Default = false,
 	Callback = function(p286)
@@ -244,13 +386,12 @@ GRP_Esp_Esp:AddToggle("Esp_Fruit", {
 	end
 })
 
--- 2. Выбор фрукта из списка
 local initialOptions = { "Nearest (Ближайший)" }
 for _, name in ipairs(getFruitNamesList()) do
 	table.insert(initialOptions, name)
 end
 
-local FruitDropdown = GRP_Esp_Esp:AddDropdown("Select_Fruit", {
+local FruitDropdown = TargetGroup:AddDropdown("Select_Fruit", {
 	Values = initialOptions,
 	Default = 1,
 	Multi = false,
@@ -260,8 +401,7 @@ local FruitDropdown = GRP_Esp_Esp:AddDropdown("Select_Fruit", {
 	end
 })
 
--- 3. Кнопка обновления списка фруктов
-GRP_Esp_Esp:AddButton({
+TargetGroup:AddButton({
 	Text = "Refresh Fruits",
 	Func = function()
 		local opts = { "Nearest (Ближайший)" }
@@ -274,8 +414,7 @@ GRP_Esp_Esp:AddButton({
 	end
 })
 
--- 4. Ползунок скорости полёта
-GRP_Esp_Esp:AddSlider("Fruit_Fly_Speed", {
+TargetGroup:AddSlider("Fruit_Fly_Speed", {
 	Text = "Fly Speed",
 	Default = 280,
 	Min = 50,
@@ -286,8 +425,7 @@ GRP_Esp_Esp:AddSlider("Fruit_Fly_Speed", {
 	end
 })
 
--- 5. Тоггл полёта к фрукту
-GRP_Esp_Esp:AddToggle("Tween_Fruit", {
+TargetGroup:AddToggle("Tween_Fruit", {
 	Text = "Fly To Fruit",
 	Default = false,
 	Callback = function(state)
