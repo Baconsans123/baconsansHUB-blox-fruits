@@ -11,51 +11,58 @@ local Settings = {
 	ESP = true,
 	Speed = 240,
 	ArriveDistance = 3.0,
-	ScanRate = 0.7
+	ScanRate = 0.6
 }
 
-local currentTarget = nil -- { Instance = obj, Part = part }
+local currentTarget = nil
 local espCache = {}
 local lastPickupAttempt = 0
+local forceScanSignal = false
 
--- Чёрный список слов, чтобы не цеплять квестовые/декоративные предметы
-local BLOCKED_WORDS = {
-	"pineapple", "banana", "apple", "coconut", "orange", "lemon", "berry",
-	"seed", "leaf", "tree", "bush", "grass", "island", "ocean", "water",
-	"terrain", "baseplate", "spawn", "npc", "quest", "chest", "door", "wall"
+local BLOX_FRUITS_LIST = {
+	"rocket", "spin", "chop", "blade", "spring", "bomb", "smoke", "spike",
+	"flame", "falcon", "ice", "sand", "dark", "diamond", "light", "rubber",
+	"barrier", "ghost", "magma", "quake", "buddha", "love", "spider", "sound",
+	"phoenix", "portal", "rumble", "pain", "blizzard", "gravity", "mammoth",
+	"t-rex", "trex", "dough", "shadow", "venom", "control", "gas", "yeti",
+	"leopard", "kitsune", "dragon"
 }
 
-local function hasBlockedWord(lowerName)
-	for _, word in ipairs(BLOCKED_WORDS) do
-		if string.find(lowerName, word, 1, true) then
+local STRICT_BLOCK = {
+	"apple", "pineapple", "banana", "coconut", "orange", "lemon", "berry",
+	"cherry", "melon", "pear", "peach", "plum", "grape", "mango", "kiwi",
+	"seed", "tree", "leaf", "bush", "grass", "island", "ocean", "water",
+	"baseplate", "terrain", "spawn", "npc", "quest", "chest", "door", "wall"
+}
+
+local function containsAny(text, list)
+	for _, item in ipairs(list) do
+		if string.find(text, item, 1, true) then
 			return true
 		end
 	end
 	return false
 end
 
--- Строгая проверка: только настоящие Blox Fruits объекты
+local function isRealBloxFruitName(objName)
+	local lower = string.lower(objName)
+	if containsAny(lower, STRICT_BLOCK) then
+		return false
+	end
+	return string.find(lower, "fruit", 1, true) ~= nil or containsAny(lower, BLOX_FRUITS_LIST)
+end
+
 local function resolveBloxFruitPart(obj)
 	if not obj or not obj.Parent or not obj:IsDescendantOf(workspace) then
 		return nil
 	end
-
 	if player.Character and obj:IsDescendantOf(player.Character) then
 		return nil
 	end
-
-	local lowerName = string.lower(obj.Name)
-
-	-- В Blox Fruits фрукты в мире/инвентаре обычно содержат слово "fruit"
-	if not string.find(lowerName, "fruit", 1, true) then
+	if not isRealBloxFruitName(obj.Name) then
 		return nil
 	end
 
-	if hasBlockedWord(lowerName) then
-		return nil
-	end
-
-	-- Отсекаем случайные части карты/сборок без Fruit в названии родителя/самого объекта
 	if obj:IsA("Tool") then
 		local handle = obj:FindFirstChild("Handle")
 		if handle and handle:IsA("BasePart") then
@@ -87,8 +94,12 @@ end
 local function removeESP(key)
 	local data = espCache[key]
 	if data then
-		if data.Highlight then data.Highlight:Destroy() end
-		if data.Billboard then data.Billboard:Destroy() end
+		if data.Highlight then
+			pcall(function() data.Highlight:Destroy() end)
+		end
+		if data.Billboard then
+			pcall(function() data.Billboard:Destroy() end)
+		end
 		espCache[key] = nil
 	end
 end
@@ -99,6 +110,43 @@ local function clearESP()
 	end
 end
 
+local function createESPObjects(fruitObj, part)
+	local highlight = Instance.new("Highlight")
+	highlight.Name = "BloxFruitHighlight"
+	highlight.Adornee = fruitObj:IsA("Model") and fruitObj or part
+	highlight.FillColor = Color3.fromRGB(255, 185, 35)
+	highlight.OutlineColor = Color3.fromRGB(255, 80, 20)
+	highlight.FillTransparency = 0.4
+	highlight.OutlineTransparency = 0
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.Parent = playerGui
+
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "BloxFruitTag"
+	billboard.Adornee = part
+	billboard.Size = UDim2.new(0, 190, 0, 32)
+	billboard.StudsOffset = Vector3.new(0, 2.8, 0)
+	billboard.AlwaysOnTop = true
+	billboard.Parent = playerGui
+
+	local textLabel = Instance.new("TextLabel")
+	textLabel.Size = UDim2.new(1, 0, 1, 0)
+	textLabel.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
+	textLabel.BackgroundTransparency = 0.2
+	textLabel.TextColor3 = Color3.fromRGB(255, 235, 130)
+	textLabel.Font = Enum.Font.GothamBold
+	textLabel.TextSize = 13
+	textLabel.Parent = billboard
+
+	Instance.new("UICorner", textLabel).CornerRadius = UDim.new(0, 6)
+
+	return {
+		Highlight = highlight,
+		Billboard = billboard,
+		TextLabel = textLabel
+	}
+end
+
 local function updateESP(fruitObj, part, distance)
 	if not Settings.ESP then
 		removeESP(fruitObj)
@@ -106,49 +154,23 @@ local function updateESP(fruitObj, part, distance)
 	end
 
 	local item = espCache[fruitObj]
-	if not item then
-		local highlight = Instance.new("Highlight")
-		highlight.Name = "BloxFruitHighlight"
-		highlight.Adornee = fruitObj:IsA("Model") and fruitObj or part
-		highlight.FillColor = Color3.fromRGB(255, 185, 35)
-		highlight.OutlineColor = Color3.fromRGB(255, 80, 20)
-		highlight.FillTransparency = 0.4
-		highlight.OutlineTransparency = 0
-		highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		highlight.Parent = playerGui
-
-		local billboard = Instance.new("BillboardGui")
-		billboard.Name = "BloxFruitTag"
-		billboard.Adornee = part
-		billboard.Size = UDim2.new(0, 190, 0, 32)
-		billboard.StudsOffset = Vector3.new(0, 2.8, 0)
-		billboard.AlwaysOnTop = true
-		billboard.Parent = playerGui
-
-		local textLabel = Instance.new("TextLabel")
-		textLabel.Size = UDim2.new(1, 0, 1, 0)
-		textLabel.BackgroundColor3 = Color3.fromRGB(18, 20, 26)
-		textLabel.BackgroundTransparency = 0.2
-		textLabel.TextColor3 = Color3.fromRGB(255, 235, 130)
-		textLabel.Font = Enum.Font.GothamBold
-		textLabel.TextSize = 13
-		textLabel.Parent = billboard
-
-		Instance.new("UICorner", textLabel).CornerRadius = UDim.new(0, 6)
-
-		item = {
-			Highlight = highlight,
-			Billboard = billboard,
-			TextLabel = textLabel
-		}
+	-- Если объекты были удалены или потеряли родителя — создаём заново
+	if not item or not item.Highlight or not item.Highlight.Parent or not item.Billboard or not item.Billboard.Parent then
+		removeESP(fruitObj)
+		item = createESPObjects(fruitObj, part)
 		espCache[fruitObj] = item
+	else
+		item.Highlight.Adornee = fruitObj:IsA("Model") and fruitObj or part
+		item.Billboard.Adornee = part
 	end
 
-	item.TextLabel.Text = string.format("%s [%dm]", fruitObj.Name, math.floor(distance))
+	if item.TextLabel then
+		item.TextLabel.Text = string.format("%s [%dm]", fruitObj.Name, math.floor(distance))
+	end
 end
 
 local function findClosestBloxFruit(originPos)
-	local foundKeys = {}
+	local foundFruits = {}
 	local bestEntry = nil
 	local bestDistance = math.huge
 
@@ -156,7 +178,7 @@ local function findClosestBloxFruit(originPos)
 		if obj:IsA("Tool") or obj:IsA("Model") or obj:IsA("BasePart") then
 			local part = resolveBloxFruitPart(obj)
 			if part then
-				foundKeys[obj] = true
+				foundFruits[obj] = part
 				local dist = (part.Position - originPos).Magnitude
 				if dist < bestDistance then
 					bestDistance = dist
@@ -172,16 +194,17 @@ local function findClosestBloxFruit(originPos)
 	end
 
 	for cachedObj in pairs(espCache) do
-		if not foundKeys[cachedObj] or not cachedObj.Parent then
+		if not foundFruits[cachedObj] or not cachedObj.Parent then
 			removeESP(cachedObj)
 		end
 	end
 
-	for obj in pairs(foundKeys) do
-		local part = resolveBloxFruitPart(obj)
-		if part then
+	if Settings.ESP then
+		for obj, part in pairs(foundFruits) do
 			updateESP(obj, part, (part.Position - originPos).Magnitude)
 		end
+	else
+		clearESP()
 	end
 
 	return bestEntry
@@ -196,7 +219,6 @@ local function setNoClip(character, enabled)
 	end
 end
 
--- Попытка подобрать фрукт (ProximityPrompt / ClickDetector / касание)
 local function tryPickupFruit(fruitInstance, fruitPart, rootPart)
 	if not Settings.AutoPickup or not fruitInstance or not fruitInstance.Parent then
 		return
@@ -208,7 +230,6 @@ local function tryPickupFruit(fruitInstance, fruitPart, rootPart)
 	end
 	lastPickupAttempt = now
 
-	-- 1. Если у фрукта есть ProximityPrompt — активируем его
 	local prompt = fruitInstance:FindFirstChildWhichIsA("ProximityPrompt", true)
 	if prompt and prompt.Enabled then
 		pcall(function()
@@ -221,7 +242,6 @@ local function tryPickupFruit(fruitInstance, fruitPart, rootPart)
 		end)
 	end
 
-	-- 2. Если есть ClickDetector — триггерим его
 	local clickDetector = fruitInstance:FindFirstChildWhichIsA("ClickDetector", true)
 	if clickDetector and typeof(fireclickdetector) == "function" then
 		pcall(function()
@@ -229,7 +249,6 @@ local function tryPickupFruit(fruitInstance, fruitPart, rootPart)
 		end)
 	end
 
-	-- 3. Если есть TouchTransmitter — делаем контакт через rootPart
 	if fruitPart and rootPart and typeof(firetouchinterest) == "function" then
 		pcall(function()
 			firetouchinterest(rootPart, fruitPart, 0)
@@ -382,6 +401,8 @@ local function buildMenu()
 
 		if not Settings.ESP then
 			clearESP()
+		else
+			forceScanSignal = true
 		end
 	end
 
@@ -457,7 +478,6 @@ RunService.Heartbeat:Connect(function(dt)
 	local delta = targetPosition - rootPart.Position
 	local distance = delta.Magnitude
 
-	-- Если уже рядом с фруктом — пытаемся подобрать его
 	if distance <= Settings.ArriveDistance + 2.5 then
 		tryPickupFruit(currentTarget.Instance, currentTarget.Part, rootPart)
 	end
@@ -468,7 +488,6 @@ RunService.Heartbeat:Connect(function(dt)
 
 	if distance <= Settings.ArriveDistance then
 		setNoClip(character, false)
-		-- Лёгкое смещение на месте, чтобы гарантированно задеть TouchTransmitter
 		rootPart.CFrame = CFrame.new(targetPosition)
 		return
 	end
@@ -483,7 +502,15 @@ end)
 
 task.spawn(function()
 	while true do
-		task.wait(Settings.ScanRate)
+		local elapsed = 0
+		while elapsed < Settings.ScanRate do
+			if forceScanSignal then
+				forceScanSignal = false
+				break
+			end
+			local dtWait = RunService.Heartbeat:Wait()
+			elapsed += dtWait
+		end
 
 		local character = player.Character
 		local rootPart = character and character:FindFirstChild("HumanoidRootPart")
