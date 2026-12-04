@@ -5,13 +5,14 @@ local UserInputService = game:GetService("UserInputService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
+-- Очищаем старые UI и ESP
 for _, child in ipairs(playerGui:GetChildren()) do
-	if string.find(child.Name, "Fruit", 1, true) then
+	if string.find(child.Name, "Fruit", 1, true) or string.find(child.Name, "BF_", 1, true) then
 		child:Destroy()
 	end
 end
 
--- При запуске включён только ESP, остальное выключено
+-- Включён только ESP, все остальные функции выключены
 local Settings = {
 	AutoFly = false,
 	AutoPickup = false,
@@ -19,7 +20,8 @@ local Settings = {
 	Tracers = false,
 	Speed = 260,
 	ArriveDistance = 3.0,
-	ScanRate = 0.5
+	MaxFruitDistance = 6500,
+	ScanRate = 0.6
 }
 
 local currentTarget = nil
@@ -27,53 +29,39 @@ local espCache = {}
 local lastPickupAttempt = 0
 local forceScan = false
 
-local KNOWN_FRUIT_NAMES = {
-	"rocket", "spin", "chop", "blade", "spring", "bomb", "smoke", "spike",
-	"flame", "falcon", "ice", "sand", "dark", "diamond", "light", "rubber",
-	"barrier", "ghost", "magma", "quake", "buddha", "love", "spider", "sound",
-	"phoenix", "portal", "rumble", "pain", "blizzard", "gravity", "mammoth",
-	"t-rex", "trex", "dough", "shadow", "venom", "control", "gas", "yeti",
-	"leopard", "kitsune", "dragon", "creation", "eagle"
+local FORBIDDEN_SUBSTRINGS = {
+	"juicebar", "juice", "bar", "apple", "pineapple", "banana", "coconut",
+	"orange", "lemon", "berry", "tree", "island", "ocean", "water",
+	"terrain", "baseplate", "spawn", "npc", "quest", "chest", "door",
+	"wall", "castle", "tower", "shop", "dealer", "gacha", "raid", "boss"
 }
 
-local IGNORE_WORDS = {
-	"apple", "pineapple", "banana", "coconut", "orange", "lemon", "berry",
-	"spawner", "dealer", "gacha", "tree", "quest", "npc", "chest", "island",
-	"water", "terrain", "baseplate", "wall", "floor", "throne"
-}
-
-local function matchesList(str, list)
-	for _, word in ipairs(list) do
-		if string.find(str, word, 1, true) then
+local function containsForbidden(lowerName)
+	for _, bad in ipairs(FORBIDDEN_SUBSTRINGS) do
+		if string.find(lowerName, bad, 1, true) then
 			return true
 		end
 	end
 	return false
 end
 
-local function extractPart(obj)
-	if obj:IsA("BasePart") then
-		return obj
+local function getFruitHandle(obj)
+	if obj:IsA("Tool") then
+		local handle = obj:FindFirstChild("Handle")
+		if handle and handle:IsA("BasePart") then
+			return handle
+		end
+	elseif obj:IsA("Model") then
+		local handle = obj:FindFirstChild("Handle", true)
+		if handle and handle:IsA("BasePart") then
+			return handle
+		end
 	end
-	local handle = obj:FindFirstChild("Handle", true)
-	if handle and handle:IsA("BasePart") then
-		return handle
-	end
-	local touch = obj:FindFirstChildWhichIsA("TouchTransmitter", true)
-	if touch and touch.Parent and touch.Parent:IsA("BasePart") then
-		return touch.Parent
-	end
-	local prompt = obj:FindFirstChildWhichIsA("ProximityPrompt", true)
-	if prompt and prompt.Parent and prompt.Parent:IsA("BasePart") then
-		return prompt.Parent
-	end
-	if obj:IsA("Model") and obj.PrimaryPart then
-		return obj.PrimaryPart
-	end
-	return obj:FindFirstChildWhichIsA("BasePart", true)
+	return nil
 end
 
-local function isBloxFruit(obj)
+-- Жёсткая проверка: только реальный фрукт Blox Fruits, а не здание/локация/эффект
+local function resolveRealFruit(obj, originPos)
 	if not obj or not obj.Parent or not obj:IsDescendantOf(workspace) then
 		return nil
 	end
@@ -84,41 +72,42 @@ local function isBloxFruit(obj)
 		return nil
 	end
 
-	local rawName = obj.Name
-	local trimmedLower = string.lower((rawName:gsub("^%s*(.-)%s*$", "%1")))
+	local cleanName = (obj.Name:gsub("^%s*(.-)%s*$", "%1"))
+	local lowerName = string.lower(cleanName)
 
-	if matchesList(trimmedLower, IGNORE_WORDS) then
+	-- Отсекаем пустые, слишком длинные или дублированные строки вроде "Dragon (East)-Dragon (East)"
+	if cleanName == "" or #cleanName > 32 or string.find(cleanName, "-", 1, true) then
 		return nil
 	end
 
-	local isGenericSpawnedFruit = (trimmedLower == "fruit")
-	local hasFruitSuffix = string.find(trimmedLower, "fruit", 1, true) ~= nil
-	local isKnownFruit = matchesList(trimmedLower, KNOWN_FRUIT_NAMES)
-
-	if not (isGenericSpawnedFruit or hasFruitSuffix or isKnownFruit) then
+	if containsForbidden(lowerName) then
 		return nil
 	end
 
-	local part = extractPart(obj)
+	-- Настоящий фрукт должен содержать слово "fruit" в названии
+	if not string.find(lowerName, "fruit", 1, true) then
+		return nil
+	end
+
+	local part = getFruitHandle(obj)
 	if not part then
 		return nil
 	end
 
-	local size = part.Size
-	if math.max(size.X, size.Y, size.Z) > 15 then
+	-- Отсекаем крупные модели/детали (здания, острова, троны)
+	local maxAxis = math.max(part.Size.X, part.Size.Y, part.Size.Z)
+	if maxAxis > 8 then
 		return nil
 	end
 
-	if obj:IsA("Model") then
-		local hasInteractive = obj:FindFirstChild("Handle", true) ~= nil
-			or obj:FindFirstChildWhichIsA("TouchTransmitter", true) ~= nil
-			or obj:FindFirstChildWhichIsA("ProximityPrompt", true) ~= nil
-		if not hasInteractive then
+	if originPos then
+		local dist = (part.Position - originPos).Magnitude
+		if dist > Settings.MaxFruitDistance then
 			return nil
 		end
 	end
 
-	return part
+	return part, cleanName
 end
 
 local function removeESP(key)
@@ -127,8 +116,8 @@ local function removeESP(key)
 		if data.Highlight then pcall(function() data.Highlight:Destroy() end) end
 		if data.Billboard then pcall(function() data.Billboard:Destroy() end) end
 		if data.Beam then pcall(function() data.Beam:Destroy() end) end
-		if data.TargetAttachment then pcall(function() data.TargetAttachment:Destroy() end) end
-		if data.RootAttachment then pcall(function() data.RootAttachment:Destroy() end) end
+		if data.TargetAtt then pcall(function() data.TargetAtt:Destroy() end) end
+		if data.RootAtt then pcall(function() data.RootAtt:Destroy() end) end
 		espCache[key] = nil
 	end
 end
@@ -145,7 +134,7 @@ local function createESP(fruitObj, part)
 	highlight.Adornee = fruitObj
 	highlight.FillColor = Color3.fromRGB(255, 200, 0)
 	highlight.OutlineColor = Color3.fromRGB(255, 70, 0)
-	highlight.FillTransparency = 0.2
+	highlight.FillTransparency = 0.25
 	highlight.OutlineTransparency = 0
 	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 	highlight.Parent = playerGui
@@ -153,8 +142,8 @@ local function createESP(fruitObj, part)
 	local billboard = Instance.new("BillboardGui")
 	billboard.Name = "BF_FruitBillboard"
 	billboard.Adornee = part
-	billboard.Size = UDim2.new(0, 220, 0, 44)
-	billboard.StudsOffset = Vector3.new(0, 3.2, 0)
+	billboard.Size = UDim2.new(0, 210, 0, 40)
+	billboard.StudsOffset = Vector3.new(0, 3, 0)
 	billboard.AlwaysOnTop = true
 	billboard.MaxDistance = math.huge
 	billboard.Parent = playerGui
@@ -178,7 +167,7 @@ local function createESP(fruitObj, part)
 	label.BackgroundTransparency = 1
 	label.TextColor3 = Color3.fromRGB(255, 235, 110)
 	label.Font = Enum.Font.GothamBold
-	label.TextSize = 14
+	label.TextSize = 13
 	label.TextStrokeTransparency = 0.4
 	label.Parent = bg
 
@@ -201,13 +190,13 @@ local function createESP(fruitObj, part)
 		Highlight = highlight,
 		Billboard = billboard,
 		Label = label,
-		TargetAttachment = targetAtt,
+		TargetAtt = targetAtt,
 		Beam = beam,
-		RootAttachment = nil
+		RootAtt = nil
 	}
 end
 
-local function updateESP(fruitObj, part, distance, rootPart)
+local function updateESP(fruitObj, part, cleanName, distance, rootPart)
 	if not Settings.ESP then
 		removeESP(fruitObj)
 		return
@@ -222,31 +211,26 @@ local function updateESP(fruitObj, part, distance, rootPart)
 
 	item.Highlight.Adornee = fruitObj
 	item.Billboard.Adornee = part
-
-	local displayName = fruitObj.Name:gsub("^%s*(.-)%s*$", "%1")
-	if displayName == "" then
-		displayName = "Blox Fruit"
-	end
-	item.Label.Text = string.format("%s\n[%d m]", displayName, math.floor(distance))
+	item.Label.Text = string.format("%s [%d m]", cleanName, math.floor(distance))
 
 	if Settings.Tracers and rootPart then
-		if not item.RootAttachment or item.RootAttachment.Parent ~= rootPart then
-			if item.RootAttachment then
-				pcall(function() item.RootAttachment:Destroy() end)
+		if not item.RootAtt or item.RootAtt.Parent ~= rootPart then
+			if item.RootAtt then
+				pcall(function() item.RootAtt:Destroy() end)
 			end
-			local rootAtt = Instance.new("Attachment")
-			rootAtt.Name = "BF_RootAtt"
-			rootAtt.Parent = rootPart
-			item.RootAttachment = rootAtt
+			local att = Instance.new("Attachment")
+			att.Name = "BF_RootAtt"
+			att.Parent = rootPart
+			item.RootAtt = att
 		end
-		item.Beam.Attachment0 = item.RootAttachment
+		item.Beam.Attachment0 = item.RootAtt
 		item.Beam.Enabled = true
 	else
 		item.Beam.Enabled = false
 	end
 end
 
-local function scanBloxFruits(rootPart)
+local function scanFruits(rootPart)
 	local originPos = rootPart.Position
 	local found = {}
 	local bestEntry = nil
@@ -254,16 +238,16 @@ local function scanBloxFruits(rootPart)
 
 	for _, obj in ipairs(workspace:GetDescendants()) do
 		if obj:IsA("Tool") or obj:IsA("Model") then
-			local part = isBloxFruit(obj)
-			if part then
-				found[obj] = part
+			local part, cleanName = resolveRealFruit(obj, originPos)
+			if part and cleanName then
+				found[obj] = { Part = part, Name = cleanName }
 				local dist = (part.Position - originPos).Magnitude
 				if dist < bestDist then
 					bestDist = dist
 					bestEntry = {
 						Instance = obj,
 						Part = part,
-						Name = obj.Name:gsub("^%s*(.-)%s*$", "%1"),
+						Name = cleanName,
 						Distance = dist
 					}
 				end
@@ -278,8 +262,8 @@ local function scanBloxFruits(rootPart)
 	end
 
 	if Settings.ESP then
-		for obj, part in pairs(found) do
-			updateESP(obj, part, (part.Position - originPos).Magnitude, rootPart)
+		for obj, info in pairs(found) do
+			updateESP(obj, info.Part, info.Name, (info.Part.Position - originPos).Magnitude, rootPart)
 		end
 	else
 		clearAllESP()
@@ -332,26 +316,6 @@ local function tryPickupFruit(fruitInstance, fruitPart, rootPart)
 	end
 end
 
-local function dumpNearbyObjects()
-	local character = player.Character
-	local rootPart = character and character:FindFirstChild("HumanoidRootPart")
-	if not rootPart then return end
-
-	print("=== БЛИЖАЙШИЕ ОБЪЕКТЫ (радиус 150 studs) ===")
-	for _, obj in ipairs(workspace:GetDescendants()) do
-		if (obj:IsA("Tool") or obj:IsA("Model")) and (not character or not obj:IsDescendantOf(character)) then
-			local part = extractPart(obj)
-			if part then
-				local dist = (part.Position - rootPart.Position).Magnitude
-				if dist <= 150 then
-					print(string.format("[%s] Name='%s' | Path=%s | Dist=%.1f", obj.ClassName, obj.Name, obj:GetFullName(), dist))
-				end
-			end
-		end
-	end
-	print("============================================")
-end
-
 local function buildMenu()
 	local gui = Instance.new("ScreenGui")
 	gui.Name = "BloxFruitMenuUI"
@@ -362,8 +326,8 @@ local function buildMenu()
 
 	local frame = Instance.new("Frame")
 	frame.Name = "Panel"
-	frame.Size = UDim2.new(0, 265, 0, 325)
-	frame.Position = UDim2.new(0, 24, 0, 120)
+	frame.Size = UDim2.new(0, 265, 0, 290)
+	frame.Position = UDim2.new(0, 24, 0, 130)
 	frame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 	frame.BorderSizePixel = 0
 	frame.Active = true
@@ -407,7 +371,7 @@ local function buildMenu()
 	content.Parent = frame
 
 	local flyToggle = Instance.new("TextButton")
-	flyToggle.Size = UDim2.new(1, 0, 0, 32)
+	flyToggle.Size = UDim2.new(1, 0, 0, 34)
 	flyToggle.Position = UDim2.new(0, 0, 0, 0)
 	flyToggle.Font = Enum.Font.GothamBold
 	flyToggle.TextSize = 13
@@ -415,32 +379,32 @@ local function buildMenu()
 	Instance.new("UICorner", flyToggle).CornerRadius = UDim.new(0, 7)
 
 	local pickupToggle = Instance.new("TextButton")
-	pickupToggle.Size = UDim2.new(1, 0, 0, 32)
-	pickupToggle.Position = UDim2.new(0, 0, 0, 38)
+	pickupToggle.Size = UDim2.new(1, 0, 0, 34)
+	pickupToggle.Position = UDim2.new(0, 0, 0, 40)
 	pickupToggle.Font = Enum.Font.GothamBold
 	pickupToggle.TextSize = 13
 	pickupToggle.Parent = content
 	Instance.new("UICorner", pickupToggle).CornerRadius = UDim.new(0, 7)
 
 	local espToggle = Instance.new("TextButton")
-	espToggle.Size = UDim2.new(1, 0, 0, 32)
-	espToggle.Position = UDim2.new(0, 0, 0, 76)
+	espToggle.Size = UDim2.new(1, 0, 0, 34)
+	espToggle.Position = UDim2.new(0, 0, 0, 80)
 	espToggle.Font = Enum.Font.GothamBold
 	espToggle.TextSize = 13
 	espToggle.Parent = content
 	Instance.new("UICorner", espToggle).CornerRadius = UDim.new(0, 7)
 
 	local tracerToggle = Instance.new("TextButton")
-	tracerToggle.Size = UDim2.new(1, 0, 0, 32)
-	tracerToggle.Position = UDim2.new(0, 0, 0, 114)
+	tracerToggle.Size = UDim2.new(1, 0, 0, 34)
+	tracerToggle.Position = UDim2.new(0, 0, 0, 120)
 	tracerToggle.Font = Enum.Font.GothamBold
 	tracerToggle.TextSize = 13
 	tracerToggle.Parent = content
 	Instance.new("UICorner", tracerToggle).CornerRadius = UDim.new(0, 7)
 
 	local speedText = Instance.new("TextLabel")
-	speedText.Size = UDim2.new(1, 0, 0, 18)
-	speedText.Position = UDim2.new(0, 0, 0, 152)
+	speedText.Size = UDim2.new(1, 0, 0, 20)
+	speedText.Position = UDim2.new(0, 0, 0, 160)
 	speedText.BackgroundTransparency = 1
 	speedText.TextColor3 = Color3.fromRGB(215, 220, 235)
 	speedText.Font = Enum.Font.GothamMedium
@@ -450,7 +414,7 @@ local function buildMenu()
 
 	local decSpeed = Instance.new("TextButton")
 	decSpeed.Size = UDim2.new(0.48, 0, 0, 28)
-	decSpeed.Position = UDim2.new(0, 0, 0, 174)
+	decSpeed.Position = UDim2.new(0, 0, 0, 184)
 	decSpeed.BackgroundColor3 = Color3.fromRGB(45, 50, 65)
 	decSpeed.Text = "-50 Скорость"
 	decSpeed.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -461,7 +425,7 @@ local function buildMenu()
 
 	local incSpeed = Instance.new("TextButton")
 	incSpeed.Size = UDim2.new(0.48, 0, 0, 28)
-	incSpeed.Position = UDim2.new(0.52, 0, 0, 174)
+	incSpeed.Position = UDim2.new(0.52, 0, 0, 184)
 	incSpeed.BackgroundColor3 = Color3.fromRGB(45, 50, 65)
 	incSpeed.Text = "+50 Скорость"
 	incSpeed.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -469,17 +433,6 @@ local function buildMenu()
 	incSpeed.TextSize = 12
 	incSpeed.Parent = content
 	Instance.new("UICorner", incSpeed).CornerRadius = UDim.new(0, 7)
-
-	local debugBtn = Instance.new("TextButton")
-	debugBtn.Size = UDim2.new(1, 0, 0, 28)
-	debugBtn.Position = UDim2.new(0, 0, 0, 208)
-	debugBtn.BackgroundColor3 = Color3.fromRGB(60, 65, 82)
-	debugBtn.Text = "Лог объектов рядом (F9)"
-	debugBtn.TextColor3 = Color3.fromRGB(220, 225, 240)
-	debugBtn.Font = Enum.Font.GothamBold
-	debugBtn.TextSize = 11
-	debugBtn.Parent = content
-	Instance.new("UICorner", debugBtn).CornerRadius = UDim.new(0, 7)
 
 	local statusText = Instance.new("TextLabel")
 	statusText.Size = UDim2.new(1, 0, 0, 20)
@@ -548,15 +501,11 @@ local function buildMenu()
 		renderButtons()
 	end)
 
-	debugBtn.MouseButton1Click:Connect(function()
-		dumpNearbyObjects()
-	end)
-
 	local collapsed = false
 	minBtn.MouseButton1Click:Connect(function()
 		collapsed = not collapsed
 		content.Visible = not collapsed
-		frame.Size = collapsed and UDim2.new(0, 265, 0, 36) or UDim2.new(0, 265, 0, 325)
+		frame.Size = collapsed and UDim2.new(0, 265, 0, 36) or UDim2.new(0, 265, 0, 290)
 		minBtn.Text = collapsed and "+" or "-"
 	end)
 
@@ -582,7 +531,7 @@ RunService.Heartbeat:Connect(function(dt)
 	end
 
 	if currentTarget then
-		local updatedPart = isBloxFruit(currentTarget.Instance)
+		local updatedPart = resolveRealFruit(currentTarget.Instance, rootPart.Position)
 		if updatedPart then
 			currentTarget.Part = updatedPart
 		else
@@ -638,7 +587,7 @@ task.spawn(function()
 		local rootPart = character and character:FindFirstChild("HumanoidRootPart")
 
 		if rootPart then
-			local best = scanBloxFruits(rootPart)
+			local best = scanFruits(rootPart)
 			currentTarget = best
 
 			if best then
