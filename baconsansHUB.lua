@@ -132,7 +132,41 @@ local function rebuildCollidableCache(char)
 	end
 end
 
+local function setNoclip(enabled)
+	if State.NoclipConn then
+		State.NoclipConn:Disconnect()
+		State.NoclipConn = nil
+	end
+	if enabled then
+		State.NoclipConn = RunService.Stepped:Connect(function()
+			for i = #State.CachedCollidableParts, 1, -1 do
+				local part = State.CachedCollidableParts[i]
+				if part and part.Parent then
+					if part.CanCollide then
+						part.CanCollide = false
+					end
+				else
+					table.remove(State.CachedCollidableParts, i)
+				end
+			end
+		end)
+	end
+end
+
+local function stopFlight()
+	State.FlyingToFruit = false
+	State.FlyingToFactory = false
+	State.FlyingToIsland = false
+	State.LastTweenGoal = nil
+	if State.CurrentTween then
+		pcall(function() State.CurrentTween:Cancel() end)
+		State.CurrentTween = nil
+	end
+	setNoclip(false)
+end
+
 LocalPlayer.CharacterAdded:Connect(function(char)
+	stopFlight()
 	rebuildCollidableCache(char)
 	char.DescendantAdded:Connect(function(desc)
 		if desc:IsA("BasePart") then
@@ -240,39 +274,6 @@ local function isFruitInstance(obj)
 	end
 
 	return false
-end
-
-local function setNoclip(enabled)
-	if State.NoclipConn then
-		State.NoclipConn:Disconnect()
-		State.NoclipConn = nil
-	end
-	if enabled then
-		State.NoclipConn = RunService.Stepped:Connect(function()
-			for i = #State.CachedCollidableParts, 1, -1 do
-				local part = State.CachedCollidableParts[i]
-				if part and part.Parent then
-					if part.CanCollide then
-						part.CanCollide = false
-					end
-				else
-					table.remove(State.CachedCollidableParts, i)
-				end
-			end
-		end)
-	end
-end
-
-local function stopFlight()
-	State.FlyingToFruit = false
-	State.FlyingToFactory = false
-	State.FlyingToIsland = false
-	State.LastTweenGoal = nil
-	if State.CurrentTween then
-		pcall(function() State.CurrentTween:Cancel() end)
-		State.CurrentTween = nil
-	end
-	setNoclip(false)
 end
 
 local function flyToPosition(targetPos, offsetVec, forceRestart, onDone)
@@ -734,10 +735,17 @@ local function findFactoryTarget()
 end
 
 -- ==================== ESP ТОЛЬКО НА ФРУКТЫ ====================
-local function clearFruitESP()
+local function clearFruitESP(pGui)
 	for key, gui in pairs(State.FruitESPGuis) do
 		pcall(function() gui:Destroy() end)
 		State.FruitESPGuis[key] = nil
+	end
+	if pGui then
+		for _, child in ipairs(pGui:GetChildren()) do
+			if child:IsA("BillboardGui") and child.Name == "FruitESP_Billboard" then
+				pcall(function() child:Destroy() end)
+			end
+		end
 	end
 end
 
@@ -746,23 +754,41 @@ local function createFruitBillboard(adornee, text, pGui)
 	local bg = Instance.new("BillboardGui")
 	bg.Name = "FruitESP_Billboard"
 	bg.Adornee = adornee
-	bg.Size = UDim2.new(0, 180, 0, 34)
-	bg.StudsOffset = Vector3.new(0, 2.5, 0)
+	bg.Size = UDim2.new(0, 190, 0, 38)
+	bg.StudsOffset = Vector3.new(0, 2.8, 0)
 	bg.AlwaysOnTop = true
 	bg.Enabled = true
-	bg.MaxDistance = 10000
+	bg.MaxDistance = 15000
+
+	local frame = Instance.new("Frame")
+	frame.Name = "Box"
+	frame.Size = UDim2.new(1, -6, 1, -6)
+	frame.Position = UDim2.new(0, 3, 0, 3)
+	frame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+	frame.BackgroundTransparency = 0.25
+	frame.BorderSizePixel = 0
+	frame.Parent = bg
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 6)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(255, 215, 70)
+	stroke.Thickness = 1.2
+	stroke.Transparency = 0.2
+	stroke.Parent = frame
 
 	local lbl = Instance.new("TextLabel")
 	lbl.Name = "Label"
-	lbl.Size = UDim2.new(1, 0, 1, 0)
+	lbl.Size = UDim2.new(1, -8, 1, 0)
+	lbl.Position = UDim2.new(0, 4, 0, 0)
 	lbl.BackgroundTransparency = 1
 	lbl.Text = text
-	lbl.TextColor3 = Color3.fromRGB(255, 225, 80)
+	lbl.TextColor3 = Color3.fromRGB(255, 230, 100)
 	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-	lbl.TextStrokeTransparency = 0.1
+	lbl.TextStrokeTransparency = 0.15
 	lbl.Font = Enum.Font.GothamBold
-	lbl.TextSize = 13
-	lbl.Parent = bg
+	lbl.TextSize = 12
+	lbl.TextTruncate = Enum.TextTruncate.AtEnd
+	lbl.Parent = frame
 
 	bg.Parent = pGui
 	return bg
@@ -771,16 +797,16 @@ end
 local function syncFruitESP(pGui)
 	if not pGui then return end
 	if not Config.FruitESP then
-		clearFruitESP()
+		clearFruitESP(pGui)
 		return
 	end
 
 	local validIds = {}
 	for name, info in pairs(State.ActiveFruits) do
-		if info.part and info.part.Parent then
+		if info.part and info.part.Parent and info.instance and info.instance.Parent then
 			local key = info.id or name
 			validIds[key] = true
-			local txt = string.format("%s [%.0fm]", name, info.lastDist or 0)
+			local txt = string.format("%s • %.0fm", name, info.lastDist or 0)
 			local existing = State.FruitESPGuis[key]
 			if not existing or not existing.Parent then
 				State.FruitESPGuis[key] = createFruitBillboard(info.part, txt, pGui)
@@ -789,7 +815,8 @@ local function syncFruitESP(pGui)
 				if existing.Adornee ~= info.part then
 					existing.Adornee = info.part
 				end
-				local lbl = existing:FindFirstChild("Label")
+				local box = existing:FindFirstChild("Box")
+				local lbl = box and box:FindFirstChild("Label")
 				if lbl and lbl.Text ~= txt then
 					lbl.Text = txt
 				end
@@ -1036,6 +1063,7 @@ local function createTabbedUI()
 	local pGui = LocalPlayer:WaitForChild("PlayerGui")
 	local old = pGui:FindFirstChild("FruitCombatTabbedMenu")
 	if old then old:Destroy() end
+	clearFruitESP(pGui)
 
 	local screenGui = Instance.new("ScreenGui")
 	screenGui.Name = "FruitCombatTabbedMenu"
