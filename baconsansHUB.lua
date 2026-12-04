@@ -5,14 +5,22 @@ local UserInputService = game:GetService("UserInputService")
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
--- Очищаем старые UI и ESP
+-- Полная очистка старых GUI, Highlight, BillboardGui и Beam перед стартом
 for _, child in ipairs(playerGui:GetChildren()) do
-	if string.find(child.Name, "Fruit", 1, true) or string.find(child.Name, "BF_", 1, true) then
-		child:Destroy()
+	if child:IsA("ScreenGui") or child:IsA("BillboardGui") or child:IsA("Highlight") or child:IsA("Beam") then
+		if child.Name == "BloxFruitMenuUI"
+			or child.Name == "FruitMenuUI"
+			or child.Name == "FruitHubGui"
+			or child.Name == "BF_FruitHighlight"
+			or child.Name == "BF_FruitBillboard"
+			or child.Name == "BF_FruitBeam"
+			or string.find(string.lower(child.Name), "fruit", 1, true) then
+			pcall(function() child:Destroy() end)
+		end
 	end
 end
 
--- Включён только ESP, все остальные функции выключены
+-- По умолчанию включён только ESP, остальное выключено
 local Settings = {
 	AutoFly = false,
 	AutoPickup = false,
@@ -20,7 +28,7 @@ local Settings = {
 	Tracers = false,
 	Speed = 260,
 	ArriveDistance = 3.0,
-	MaxFruitDistance = 6500,
+	MaxFruitDistance = 6000,
 	ScanRate = 0.6
 }
 
@@ -29,16 +37,17 @@ local espCache = {}
 local lastPickupAttempt = 0
 local forceScan = false
 
-local FORBIDDEN_SUBSTRINGS = {
-	"juicebar", "juice", "bar", "apple", "pineapple", "banana", "coconut",
-	"orange", "lemon", "berry", "tree", "island", "ocean", "water",
-	"terrain", "baseplate", "spawn", "npc", "quest", "chest", "door",
-	"wall", "castle", "tower", "shop", "dealer", "gacha", "raid", "boss"
+local BANNED_WORDS = {
+	"juicebar", "juice", "bar", "dragon", "east", "west",
+	"apple", "pineapple", "banana", "coconut", "orange", "lemon", "berry",
+	"tree", "island", "ocean", "water", "terrain", "baseplate", "spawn",
+	"npc", "quest", "chest", "door", "wall", "castle", "tower", "shop",
+	"dealer", "gacha", "raid", "boss", "safe", "zone", "pvp", "stairs"
 }
 
-local function containsForbidden(lowerName)
-	for _, bad in ipairs(FORBIDDEN_SUBSTRINGS) do
-		if string.find(lowerName, bad, 1, true) then
+local function hasBannedWord(lowerName)
+	for _, word in ipairs(BANNED_WORDS) do
+		if string.find(lowerName, word, 1, true) then
 			return true
 		end
 	end
@@ -60,7 +69,7 @@ local function getFruitHandle(obj)
 	return nil
 end
 
--- Жёсткая проверка: только реальный фрукт Blox Fruits, а не здание/локация/эффект
+-- Строгая проверка: отсекает JuiceBar, Dragon (East)-Dragon (East), локации и крупные модели
 local function resolveRealFruit(obj, originPos)
 	if not obj or not obj.Parent or not obj:IsDescendantOf(workspace) then
 		return nil
@@ -75,16 +84,19 @@ local function resolveRealFruit(obj, originPos)
 	local cleanName = (obj.Name:gsub("^%s*(.-)%s*$", "%1"))
 	local lowerName = string.lower(cleanName)
 
-	-- Отсекаем пустые, слишком длинные или дублированные строки вроде "Dragon (East)-Dragon (East)"
-	if cleanName == "" or #cleanName > 32 or string.find(cleanName, "-", 1, true) then
+	if cleanName == "" or #cleanName > 28 then
 		return nil
 	end
 
-	if containsForbidden(lowerName) then
+	-- Отсекаем составные имена со скобками и дефисами вроде "Dragon (East)-Dragon (East)"
+	if string.find(cleanName, "(", 1, true) or string.find(cleanName, ")", 1, true) or string.find(cleanName, "-", 1, true) then
 		return nil
 	end
 
-	-- Настоящий фрукт должен содержать слово "fruit" в названии
+	if hasBannedWord(lowerName) then
+		return nil
+	end
+
 	if not string.find(lowerName, "fruit", 1, true) then
 		return nil
 	end
@@ -94,9 +106,8 @@ local function resolveRealFruit(obj, originPos)
 		return nil
 	end
 
-	-- Отсекаем крупные модели/детали (здания, острова, троны)
 	local maxAxis = math.max(part.Size.X, part.Size.Y, part.Size.Z)
-	if maxAxis > 8 then
+	if maxAxis > 6 then
 		return nil
 	end
 
