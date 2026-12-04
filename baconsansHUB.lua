@@ -198,15 +198,18 @@ local function isExcludedName(name)
 		or lower:find("npc", 1, true)
 		or lower:find("quest", 1, true)
 		or lower:find("remover", 1, true)
-		or lower:find("blossom", 1, true)
-		or lower:find("tree", 1, true)
 		or lower:find("boat", 1, true)
 		or lower:find("ship", 1, true)
 end
 
-local function isInsidePlayer(obj)
+local function isInsidePlayerOrIgnoredRoot(obj)
+	local enemies = Workspace:FindFirstChild("Enemies")
+	local characters = Workspace:FindFirstChild("Characters")
 	local ancestor = obj.Parent
 	while ancestor and ancestor ~= Workspace do
+		if ancestor == enemies or ancestor == characters then
+			return true
+		end
 		if ancestor:IsA("Backpack") or (ancestor:IsA("Model") and Players:GetPlayerFromCharacter(ancestor)) then
 			return true
 		end
@@ -218,7 +221,7 @@ end
 local function isFruitInstance(obj)
 	if not obj or not obj.Parent then return false end
 	if isExcludedName(obj.Name) then return false end
-	if isInsidePlayer(obj) then return false end
+	if isInsidePlayerOrIgnoredRoot(obj) then return false end
 
 	if obj:IsA("Tool") then
 		local lower = string.lower(obj.Name)
@@ -228,12 +231,31 @@ local function isFruitInstance(obj)
 			or obj:FindFirstChild("EatRemote", true) ~= nil
 			or obj:FindFirstChild("Fruit", true) ~= nil
 			or obj:GetAttribute("OriginalName") ~= nil
-		return hasMarker and getTargetPart(obj) ~= nil
+		if hasMarker and getTargetPart(obj) ~= nil then
+			return true
+		end
+		-- Если это свободно лежащий Tool в мире (не оружие боя и не меч)
+		if obj.Parent == Workspace and getTargetPart(obj) ~= nil then
+			local n = lower
+			local looksLikeWeapon = n:find("sword", 1, true)
+				or n:find("katana", 1, true)
+				or n:find("blade", 1, true)
+				or n:find("gun", 1, true)
+				or n:find("rifle", 1, true)
+				or n:find("pistol", 1, true)
+				or n:find("combat", 1, true)
+				or n:find("step", 1, true)
+				or n:find("claw", 1, true)
+				or n:find("karate", 1, true)
+			if not looksLikeWeapon then
+				return true
+			end
+		end
 	end
 
 	if obj:IsA("Model") then
 		local lower = string.lower(obj.Name)
-		if lower:find("fruit", 1, true) then
+		if lower:find("fruit", 1, true) or obj:GetAttribute("OriginalName") ~= nil then
 			return getTargetPart(obj) ~= nil
 		end
 	end
@@ -596,18 +618,6 @@ local function registerFruit(obj, nextMap, hrpPos)
 	end
 end
 
-local function collectFromContainer(container, nextMap, hrpPos)
-	if not container then return end
-	for _, child in ipairs(container:GetChildren()) do
-		registerFruit(child, nextMap, hrpPos)
-		if child:IsA("Folder") or child:IsA("Model") then
-			for _, sub in ipairs(child:GetChildren()) do
-				registerFruit(sub, nextMap, hrpPos)
-			end
-		end
-	end
-end
-
 local function getNearestFruitEntry()
 	local bestName, bestInfo = nil, nil
 	for name, info in pairs(State.ActiveFruits) do
@@ -628,7 +638,28 @@ local function scanFruitsNow()
 	local nextMap = {}
 	local nextNames = {}
 
-	collectFromContainer(Workspace, nextMap, hrpPos)
+	local enemies = Workspace:FindFirstChild("Enemies")
+	local characters = Workspace:FindFirstChild("Characters")
+
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if (desc:IsA("Tool") or desc:IsA("Model")) then
+			if not isInsidePlayerOrIgnoredRoot(desc) then
+				-- пропускаем всё внутри Enemies и Characters
+				local skip = false
+				local p = desc
+				while p and p ~= Workspace do
+					if p == enemies or p == characters then
+						skip = true
+						break
+					end
+					p = p.Parent
+				end
+				if not skip then
+					registerFruit(desc, nextMap, hrpPos)
+				end
+			end
+		end
+	end
 
 	for name in pairs(nextMap) do
 		table.insert(nextNames, name)
@@ -648,6 +679,44 @@ local function scanFruitsNow()
 	end
 
 	return nextMap, nextNames
+end
+
+local function debugDumpWorldFruits()
+	print("=== [FruitScanner Debug] Поиск Tool/Model в Workspace ===")
+	local enemies = Workspace:FindFirstChild("Enemies")
+	local characters = Workspace:FindFirstChild("Characters")
+	local found = 0
+
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if desc:IsA("Tool") or desc:IsA("Model") then
+			local inIgnored = false
+			local p = desc
+			while p and p ~= Workspace do
+				if p == enemies or p == characters or (p:IsA("Model") and Players:GetPlayerFromCharacter(p)) then
+					inIgnored = true
+					break
+				end
+				p = p.Parent
+			end
+
+			if not inIgnored then
+				local nLower = string.lower(desc.Name)
+				local hasFruitWord = nLower:find("fruit", 1, true) ~= nil
+				local hasEat = desc:FindFirstChild("EatRemote", true) ~= nil
+				local orig = desc:GetAttribute("OriginalName")
+				if desc:IsA("Tool") or hasFruitWord or hasEat or orig ~= nil then
+					found += 1
+					local part = getTargetPart(desc)
+					local posStr = part and string.format("%.0f, %.0f, %.0f", part.Position.X, part.Position.Y, part.Position.Z) or "no part"
+					print(string.format("[%d] (%s) Name='%s' | Orig='%s' | EatRemote=%s | Pos=(%s) | Path=%s",
+						found, desc.ClassName, desc.Name, tostring(orig), tostring(hasEat), posStr, desc:GetFullName()))
+				end
+			end
+		end
+	end
+	if found == 0 then
+		print("Ничего похожего на фрукты/инструменты вне игроков и NPC не найдено.")
+	end
 end
 
 local function scheduleRescan(delaySec)
@@ -1221,7 +1290,7 @@ local function createTabbedUI()
 	Instance.new("UICorner", autoNearestBtn).CornerRadius = UDim.new(0, 6)
 
 	local autoStoreBtn = Instance.new("TextButton")
-	autoStoreBtn.Size = UDim2.new(0.65, -2, 0, 26)
+	autoStoreBtn.Size = UDim2.new(0.46, -2, 0, 26)
 	autoStoreBtn.Position = UDim2.new(0, 0, 0, 152)
 	autoStoreBtn.Font = Enum.Font.GothamSemibold
 	autoStoreBtn.TextSize = 11
@@ -1230,15 +1299,26 @@ local function createTabbedUI()
 	Instance.new("UICorner", autoStoreBtn).CornerRadius = UDim.new(0, 6)
 
 	local rescanBtn = Instance.new("TextButton")
-	rescanBtn.Size = UDim2.new(0.33, 0, 0, 26)
-	rescanBtn.Position = UDim2.new(0.67, 0, 0, 152)
+	rescanBtn.Size = UDim2.new(0.27, -2, 0, 26)
+	rescanBtn.Position = UDim2.new(0.47, 0, 0, 152)
 	rescanBtn.BackgroundColor3 = Color3.fromRGB(48, 54, 66)
-	rescanBtn.Text = "Скан сейчас"
+	rescanBtn.Text = "Скан"
 	rescanBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	rescanBtn.Font = Enum.Font.GothamSemibold
 	rescanBtn.TextSize = 11
 	rescanBtn.Parent = fruitsPage
 	Instance.new("UICorner", rescanBtn).CornerRadius = UDim.new(0, 6)
+
+	local debugLogBtn = Instance.new("TextButton")
+	debugLogBtn.Size = UDim2.new(0.25, 0, 0, 26)
+	debugLogBtn.Position = UDim2.new(0.75, 0, 0, 152)
+	debugLogBtn.BackgroundColor3 = Color3.fromRGB(68, 60, 110)
+	debugLogBtn.Text = "Лог F9"
+	debugLogBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	debugLogBtn.Font = Enum.Font.GothamSemibold
+	debugLogBtn.TextSize = 11
+	debugLogBtn.Parent = fruitsPage
+	Instance.new("UICorner", debugLogBtn).CornerRadius = UDim.new(0, 6)
 
 	local function refreshFruitEspBtn()
 		fruitEspBtn.BackgroundColor3 = Config.FruitESP and Color3.fromRGB(58, 105, 190) or Color3.fromRGB(40, 44, 54)
@@ -1252,7 +1332,7 @@ local function createTabbedUI()
 
 	local function refreshAutoStoreBtn()
 		autoStoreBtn.BackgroundColor3 = Config.AutoStoreFruit and Color3.fromRGB(58, 105, 190) or Color3.fromRGB(40, 44, 54)
-		autoStoreBtn.Text = "Auto Store Fruit: " .. (Config.AutoStoreFruit and "ON" or "OFF")
+		autoStoreBtn.Text = "Store Fruit: " .. (Config.AutoStoreFruit and "ON" or "OFF")
 	end
 
 	refreshFruitEspBtn()
@@ -1358,6 +1438,11 @@ local function createTabbedUI()
 		else
 			distLabel.Text = "Найдено фруктов: " .. #State.SortedFruitNames
 		end
+	end)
+
+	debugLogBtn.MouseButton1Click:Connect(function()
+		debugDumpWorldFruits()
+		distLabel.Text = "Лог выведен в консоль (F9)"
 	end)
 
 	local function beginFlightToFruitEntry(name, entry, strictTarget)
