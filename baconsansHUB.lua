@@ -113,9 +113,29 @@ local State = {
 	FactoryStatusText = "Фабрика: ожидание",
 }
 
--- ==================== БАЗОВЫЕ ХЕЛПЕРЫ ====================
-local function formatServerTime(seconds)
-	local total = math.max(0, math.floor(tonumber(seconds) or 0))
+-- ==================== ВРЕМЯ СЕРВЕРА И БАЗОВЫЕ ХЕЛПЕРЫ ====================
+local function getServerNow()
+	local ok, t = pcall(function()
+		return Workspace:GetServerTimeNow()
+	end)
+	if ok and typeof(t) == "number" and t > 0 then
+		return t
+	end
+	return os.clock()
+end
+
+local function getServerClockText()
+	local nowSrv = getServerNow()
+	-- Если GetServerTimeNow возвращает Unix epoch (> 1e9), показываем серверное время суток (UTC) + аптайм сессии
+	if nowSrv > 1e9 then
+		local secInDay = math.floor(nowSrv % 86400)
+		local h = math.floor(secInDay / 3600)
+		local m = math.floor((secInDay % 3600) / 60)
+		local s = secInDay % 60
+		return string.format("%02d:%02d:%02d UTC", h, m, s)
+	end
+
+	local total = math.max(0, math.floor(nowSrv))
 	local hours = math.floor(total / 3600)
 	local mins = math.floor((total % 3600) / 60)
 	local secs = total % 60
@@ -1077,7 +1097,7 @@ local function createTabbedUI()
 	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
 
 	local function buildHeaderText()
-		return string.format("Fruits, Combat & Fly | %s | Srv: %s", CurrentSeaKey, formatServerTime(Workspace.DistributedGameTime))
+		return string.format("Fruits, Combat & Fly | %s | Srv: %s", CurrentSeaKey, getServerClockText())
 	end
 
 	local title = Instance.new("TextLabel")
