@@ -17,8 +17,8 @@ local Config = {
 	FactoryScanInterval = 1.5,
 	StoreInterval = 2.0,
 	DistanceUpdateInterval = 0.2,
-	AttackDelay = 0.08,
-	MinAttackDelay = 0.03,
+	AttackDelay = 0.02,
+	MinAttackDelay = 0.005,
 	MaxAttackDelay = 0.50,
 	AttackRange = 35,
 	MinAttackRange = 10,
@@ -81,7 +81,7 @@ local function loadConfig()
 	end
 
 	Config.TweenSpeed = math.clamp(tonumber(Config.TweenSpeed) or 280, Config.MinSpeed, Config.MaxSpeed)
-	Config.AttackDelay = math.clamp(tonumber(Config.AttackDelay) or 0.08, Config.MinAttackDelay, Config.MaxAttackDelay)
+	Config.AttackDelay = math.clamp(tonumber(Config.AttackDelay) or 0.02, Config.MinAttackDelay, Config.MaxAttackDelay)
 	Config.AttackRange = math.clamp(tonumber(Config.AttackRange) or 35, Config.MinAttackRange, Config.MaxAttackRange)
 	if Config.FactoryWeaponType ~= "Melee" and Config.FactoryWeaponType ~= "Fruit" and Config.FactoryWeaponType ~= "Sword" then
 		Config.FactoryWeaponType = "Melee"
@@ -93,21 +93,23 @@ loadConfig()
 -- ==================== СОСТОЯНИЕ И КЭШ ====================
 local State = {
 	SelectedFruit = nil,
+	SelectedIsland = nil,
 	FlyingToFruit = false,
 	FlyingToFactory = false,
+	FlyingToIsland = false,
 	CurrentTween = nil,
 	LastTweenGoal = nil,
 	NoclipConn = nil,
 	CachedCollidableParts = {},
-	ActiveFruits = {}, -- [canonicalName] = { instance = Instance, part = BasePart, lastDist = number, id = string }
+	ActiveFruits = {},
 	SortedFruitNames = {},
-	FactoryTarget = nil, -- { instance = Instance, part = BasePart, dist = number }
+	FactoryTarget = nil,
 	LastScanTime = 0,
 	LastFactoryScanTime = 0,
 	LastStoreTime = 0,
 	PendingRescanAt = nil,
 	LastDistTime = 0,
-	FruitESPGuis = {}, -- [id] = BillboardGui
+	FruitESPGuis = {},
 	FactoryStatusText = "Фабрика: ожидание",
 }
 
@@ -250,6 +252,7 @@ end
 local function stopFlight()
 	State.FlyingToFruit = false
 	State.FlyingToFactory = false
+	State.FlyingToIsland = false
 	State.LastTweenGoal = nil
 	if State.CurrentTween then
 		pcall(function() State.CurrentTween:Cancel() end)
@@ -329,6 +332,135 @@ local function safeInteract(obj, part)
 			firetouchinterest(hrp, part, 1)
 		end)
 	end
+end
+
+-- ==================== АВТОРАСПОЗНАВАНИЕ МОРЯ И ОСТРОВА ====================
+local SEA_DATA = {
+	Sea1 = {
+		label = "Sea 1 (First Sea)",
+		islands = {
+			{ name = "Starter Island", pos = Vector3.new(1050, 16, 1545) },
+			{ name = "Jungle", pos = Vector3.new(-1250, 12, 350) },
+			{ name = "Pirate Village", pos = Vector3.new(-1140, 5, 3830) },
+			{ name = "Desert", pos = Vector3.new(1095, 7, 4190) },
+			{ name = "Frozen Village", pos = Vector3.new(1345, 87, -1325) },
+			{ name = "Marine Fortress", pos = Vector3.new(-4505, 21, 4260) },
+			{ name = "Skylands", pos = Vector3.new(-4895, 717, -2620) },
+			{ name = "Prison", pos = Vector3.new(4855, 6, 735) },
+			{ name = "Colosseum", pos = Vector3.new(-1428, 7, -3014) },
+			{ name = "Magma Village", pos = Vector3.new(-5230, 9, 8505) },
+			{ name = "Underwater City", pos = Vector3.new(61164, 12, 1567) },
+			{ name = "Fountain City", pos = Vector3.new(5125, 4, 4050) },
+		},
+	},
+	Sea2 = {
+		label = "Sea 2 (Second Sea)",
+		islands = {
+			{ name = "Kingdom of Rose", pos = Vector3.new(-385, 73, 298) },
+			{ name = "Cafe", pos = Vector3.new(-382, 73, 290) },
+			{ name = "Green Zone", pos = Vector3.new(-2448, 73, -3210) },
+			{ name = "Factory Core", pos = Vector3.new(425, 210, -430) },
+			{ name = "Graveyard", pos = Vector3.new(-5415, 49, -720) },
+			{ name = "Snow Mountain", pos = Vector3.new(750, 402, -5270) },
+			{ name = "Hot and Cold", pos = Vector3.new(-5920, 16, -5025) },
+			{ name = "Cursed Ship", pos = Vector3.new(923, 125, 32850) },
+			{ name = "Ice Castle", pos = Vector3.new(5410, 29, -6200) },
+			{ name = "Forgotten Island", pos = Vector3.new(-3032, 317, -10075) },
+			{ name = "Dark Arena", pos = Vector3.new(3780, 14, -3498) },
+		},
+	},
+	Sea3 = {
+		label = "Sea 3 (Third Sea)",
+		islands = {
+			{ name = "Port Town", pos = Vector3.new(-290, 44, 5580) },
+			{ name = "Hydra Island", pos = Vector3.new(5225, 604, 345) },
+			{ name = "Great Tree", pos = Vector3.new(2280, 26, -6425) },
+			{ name = "Floating Turtle", pos = Vector3.new(-13275, 332, -7625) },
+			{ name = "Mansion", pos = Vector3.new(-12550, 337, -7425) },
+			{ name = "Castle on the Sea", pos = Vector3.new(-5545, 314, -2965) },
+			{ name = "Haunted Castle", pos = Vector3.new(-9515, 142, 5535) },
+			{ name = "Sea of Treats", pos = Vector3.new(-2050, 38, -12370) },
+			{ name = "Tiki Outpost", pos = Vector3.new(-16220, 10, 430) },
+		},
+	},
+}
+
+local function detectCurrentSea()
+	local placeId = game.PlaceId
+	if placeId == 2753915549 then
+		return "Sea1", SEA_DATA.Sea1
+	elseif placeId == 4442272183 then
+		return "Sea2", SEA_DATA.Sea2
+	elseif placeId == 7449423635 then
+		return "Sea3", SEA_DATA.Sea3
+	end
+
+	-- Запасное распознавание по карте / NPC / координатам
+	local mapFolder = Workspace:FindFirstChild("Map")
+	if mapFolder then
+		if mapFolder:FindFirstChild("Turtle") or mapFolder:FindFirstChild("Castle") or mapFolder:FindFirstChild("Hydra") then
+			return "Sea3", SEA_DATA.Sea3
+		end
+		if mapFolder:FindFirstChild("Dressrosa") or mapFolder:FindFirstChild("Factory") or mapFolder:FindFirstChild("Swan") then
+			return "Sea2", SEA_DATA.Sea2
+		end
+	end
+
+	local _, hrp = getCharacterParts()
+	if hrp then
+		local pos = hrp.Position
+		if math.abs(pos.X) > 14000 or math.abs(pos.Z) > 14000 then
+			return "Sea3", SEA_DATA.Sea3
+		elseif pos.Z > 15000 then
+			return "Sea2", SEA_DATA.Sea2
+		end
+	end
+
+	return "Sea1", SEA_DATA.Sea1
+end
+
+local CurrentSeaKey, CurrentSeaInfo = detectCurrentSea()
+
+local function getIslandList()
+	local _, info = detectCurrentSea()
+	return info.islands
+end
+
+local function findIslandByName(name)
+	for _, isl in ipairs(getIslandList()) do
+		if isl.name == name then
+			return isl
+		end
+	end
+	return nil
+end
+
+local function teleportOrFlyToIsland(island)
+	if not island then return false end
+	local _, hrp, hum = getCharacterParts()
+	if not hrp or not hum or hum.Health <= 0 then return false end
+
+	State.FlyingToFruit = false
+	State.FlyingToFactory = false
+	State.FlyingToIsland = true
+
+	local targetPos = island.pos + Vector3.new(0, 6, 0)
+	local dist = (targetPos - hrp.Position).Magnitude
+
+	-- На очень большие расстояния (например Cursed Ship / далёкие острова) делаем быстрый безопасный шаг + доводку твином
+	if dist > 4500 then
+		setNoclip(true)
+		pcall(function()
+			hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, 35, 0))
+		end)
+		task.wait(0.1)
+	end
+
+	flyToPosition(island.pos, Vector3.new(0, 6, 0), true, function()
+		State.FlyingToIsland = false
+		setNoclip(false)
+	end)
+	return true
 end
 
 -- ==================== АВТО-СКЛАД ФРУКТОВ (AUTO STORE) ====================
@@ -778,8 +910,12 @@ end
 do
 	task.spawn(function()
 		while true do
-			local delaySec = math.clamp(tonumber(Config.AttackDelay) or 0.08, Config.MinAttackDelay, Config.MaxAttackDelay)
-			task.wait(delaySec)
+			local delaySec = math.clamp(tonumber(Config.AttackDelay) or 0.02, Config.MinAttackDelay, Config.MaxAttackDelay)
+			if delaySec <= 0.016 then
+				RunService.Heartbeat:Wait()
+			else
+				task.wait(delaySec)
+			end
 			if Config.FastAttack or Config.AutoBuso then
 				pcall(executeFastAttackCycle)
 			end
@@ -903,8 +1039,8 @@ local function createTabbedUI()
 	screenGui.Parent = pGui
 
 	local main = Instance.new("Frame")
-	main.Size = UDim2.new(0, 336, 0, 464)
-	main.Position = UDim2.new(0, 20, 0.5, -232)
+	main.Size = UDim2.new(0, 352, 0, 474)
+	main.Position = UDim2.new(0, 20, 0.5, -237)
 	main.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
 	main.BorderSizePixel = 0
 	main.Active = true
@@ -916,10 +1052,10 @@ local function createTabbedUI()
 	title.Size = UDim2.new(1, -16, 0, 24)
 	title.Position = UDim2.new(0, 8, 0, 6)
 	title.BackgroundTransparency = 1
-	title.Text = "Fruits, Combat & Factory | Fixed"
+	title.Text = "Fruits, Combat, Factory & TP | " .. CurrentSeaKey
 	title.TextColor3 = Color3.fromRGB(255, 220, 90)
 	title.Font = Enum.Font.GothamBold
-	title.TextSize = 13
+	title.TextSize = 12
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.Parent = main
 
@@ -930,34 +1066,44 @@ local function createTabbedUI()
 	tabsBar.Parent = main
 
 	local fruitsTabBtn = Instance.new("TextButton")
-	fruitsTabBtn.Size = UDim2.new(0.32, 0, 1, 0)
+	fruitsTabBtn.Size = UDim2.new(0.24, 0, 1, 0)
 	fruitsTabBtn.Position = UDim2.new(0, 0, 0, 0)
 	fruitsTabBtn.Font = Enum.Font.GothamBold
-	fruitsTabBtn.TextSize = 12
+	fruitsTabBtn.TextSize = 11
 	fruitsTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	fruitsTabBtn.Text = "Fruits"
 	fruitsTabBtn.Parent = tabsBar
 	Instance.new("UICorner", fruitsTabBtn).CornerRadius = UDim.new(0, 6)
 
 	local combatTabBtn = Instance.new("TextButton")
-	combatTabBtn.Size = UDim2.new(0.32, 0, 1, 0)
-	combatTabBtn.Position = UDim2.new(0.34, 0, 0, 0)
+	combatTabBtn.Size = UDim2.new(0.24, 0, 1, 0)
+	combatTabBtn.Position = UDim2.new(0.253, 0, 0, 0)
 	combatTabBtn.Font = Enum.Font.GothamBold
-	combatTabBtn.TextSize = 12
+	combatTabBtn.TextSize = 11
 	combatTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	combatTabBtn.Text = "Combat"
 	combatTabBtn.Parent = tabsBar
 	Instance.new("UICorner", combatTabBtn).CornerRadius = UDim.new(0, 6)
 
 	local factoryTabBtn = Instance.new("TextButton")
-	factoryTabBtn.Size = UDim2.new(0.32, 0, 1, 0)
-	factoryTabBtn.Position = UDim2.new(0.68, 0, 0, 0)
+	factoryTabBtn.Size = UDim2.new(0.24, 0, 1, 0)
+	factoryTabBtn.Position = UDim2.new(0.506, 0, 0, 0)
 	factoryTabBtn.Font = Enum.Font.GothamBold
-	factoryTabBtn.TextSize = 12
+	factoryTabBtn.TextSize = 11
 	factoryTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	factoryTabBtn.Text = "Factory"
 	factoryTabBtn.Parent = tabsBar
 	Instance.new("UICorner", factoryTabBtn).CornerRadius = UDim.new(0, 6)
+
+	local tpTabBtn = Instance.new("TextButton")
+	tpTabBtn.Size = UDim2.new(0.24, 0, 1, 0)
+	tpTabBtn.Position = UDim2.new(0.76, 0, 0, 0)
+	tpTabBtn.Font = Enum.Font.GothamBold
+	tpTabBtn.TextSize = 11
+	tpTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	tpTabBtn.Text = "Islands"
+	tpTabBtn.Parent = tabsBar
+	Instance.new("UICorner", tpTabBtn).CornerRadius = UDim.new(0, 6)
 
 	local fruitsPage = Instance.new("Frame")
 	fruitsPage.Size = UDim2.new(1, -16, 1, -72)
@@ -980,20 +1126,30 @@ local function createTabbedUI()
 	factoryPage.Visible = false
 	factoryPage.Parent = main
 
+	local tpPage = Instance.new("Frame")
+	tpPage.Size = UDim2.new(1, -16, 1, -72)
+	tpPage.Position = UDim2.new(0, 8, 0, 68)
+	tpPage.BackgroundTransparency = 1
+	tpPage.Visible = false
+	tpPage.Parent = main
+
 	local function selectTab(tabName)
 		fruitsPage.Visible = (tabName == "Fruits")
 		combatPage.Visible = (tabName == "Combat")
 		factoryPage.Visible = (tabName == "Factory")
+		tpPage.Visible = (tabName == "Islands")
 
 		fruitsTabBtn.BackgroundColor3 = (tabName == "Fruits") and Color3.fromRGB(70, 115, 200) or Color3.fromRGB(34, 38, 48)
 		combatTabBtn.BackgroundColor3 = (tabName == "Combat") and Color3.fromRGB(70, 115, 200) or Color3.fromRGB(34, 38, 48)
 		factoryTabBtn.BackgroundColor3 = (tabName == "Factory") and Color3.fromRGB(70, 115, 200) or Color3.fromRGB(34, 38, 48)
+		tpTabBtn.BackgroundColor3 = (tabName == "Islands") and Color3.fromRGB(70, 115, 200) or Color3.fromRGB(34, 38, 48)
 	end
 	selectTab("Fruits")
 
 	fruitsTabBtn.MouseButton1Click:Connect(function() selectTab("Fruits") end)
 	combatTabBtn.MouseButton1Click:Connect(function() selectTab("Combat") end)
 	factoryTabBtn.MouseButton1Click:Connect(function() selectTab("Factory") end)
+	tpTabBtn.MouseButton1Click:Connect(function() selectTab("Islands") end)
 
 	-- ==================== ВКЛАДКА FRUITS ====================
 	local statusLabel = Instance.new("TextLabel")
@@ -1184,6 +1340,7 @@ local function createTabbedUI()
 	local function beginFlightToFruitEntry(name, entry, strictTarget)
 		if not entry or not entry.part or not entry.part.Parent then return end
 		State.FlyingToFactory = false
+		State.FlyingToIsland = false
 		State.FlyingToFruit = true
 
 		local function stepToFruit()
@@ -1285,8 +1442,8 @@ local function createTabbedUI()
 	makeCombatToggle("Fast Attack", "FastAttack", 0)
 	makeCombatToggle("Auto Buso", "AutoBuso", 36)
 
-	createSlider(combatPage, 76, Config.MinAttackDelay, Config.MaxAttackDelay, Config.AttackDelay, 2, function(v)
-		return string.format("Скорость атаки (задержка): %.2fs", v)
+	createSlider(combatPage, 76, Config.MinAttackDelay, Config.MaxAttackDelay, Config.AttackDelay, 3, function(v)
+		return string.format("Задержка атаки: %.3fs", v)
 	end, function(v)
 		Config.AttackDelay = v
 	end)
@@ -1305,7 +1462,7 @@ local function createTabbedUI()
 	combatNote.Font = Enum.Font.Gotham
 	combatNote.TextSize = 11
 	combatNote.TextWrapped = true
-	combatNote.Text = "При выборе конкретного фрукта 'Ждать/Ближ' отключается, чтобы лететь строго к нему."
+	combatNote.Text = "Задержка снижена до 0.005s. Магнит и переключение инвентаря отключены."
 	combatNote.Parent = combatPage
 	Instance.new("UICorner", combatNote).CornerRadius = UDim.new(0, 6)
 
@@ -1401,6 +1558,134 @@ local function createTabbedUI()
 	factoryNote.Parent = factoryPage
 	Instance.new("UICorner", factoryNote).CornerRadius = UDim.new(0, 6)
 
+	-- ==================== ВКЛАДКА ISLANDS (АВТОРАСПОЗНАВАНИЕ МОРЯ) ====================
+	local seaLabel = Instance.new("TextLabel")
+	seaLabel.Size = UDim2.new(1, 0, 0, 20)
+	seaLabel.Position = UDim2.new(0, 0, 0, 0)
+	seaLabel.BackgroundTransparency = 1
+	seaLabel.Text = "Море: " .. CurrentSeaInfo.label
+	seaLabel.TextColor3 = Color3.fromRGB(255, 220, 90)
+	seaLabel.Font = Enum.Font.GothamBold
+	seaLabel.TextSize = 12
+	seaLabel.TextXAlignment = Enum.TextXAlignment.Left
+	seaLabel.Parent = tpPage
+
+	local tpStatusLabel = Instance.new("TextLabel")
+	tpStatusLabel.Size = UDim2.new(1, 0, 0, 18)
+	tpStatusLabel.Position = UDim2.new(0, 0, 0, 20)
+	tpStatusLabel.BackgroundTransparency = 1
+	tpStatusLabel.Text = "Выбери остров для перелёта/ТП"
+	tpStatusLabel.TextColor3 = Color3.fromRGB(120, 220, 170)
+	tpStatusLabel.Font = Enum.Font.GothamSemibold
+	tpStatusLabel.TextSize = 11
+	tpStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	tpStatusLabel.Parent = tpPage
+
+	local goIslandBtn = Instance.new("TextButton")
+	goIslandBtn.Size = UDim2.new(0.49, -2, 0, 28)
+	goIslandBtn.Position = UDim2.new(0, 0, 0, 44)
+	goIslandBtn.BackgroundColor3 = Color3.fromRGB(46, 139, 87)
+	goIslandBtn.Text = "Лететь/ТП"
+	goIslandBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	goIslandBtn.Font = Enum.Font.GothamSemibold
+	goIslandBtn.TextSize = 12
+	goIslandBtn.Parent = tpPage
+	Instance.new("UICorner", goIslandBtn).CornerRadius = UDim.new(0, 6)
+
+	local stopIslandBtn = Instance.new("TextButton")
+	stopIslandBtn.Size = UDim2.new(0.49, -2, 0, 28)
+	stopIslandBtn.Position = UDim2.new(0.51, 2, 0, 44)
+	stopIslandBtn.BackgroundColor3 = Color3.fromRGB(155, 52, 52)
+	stopIslandBtn.Text = "Стоп"
+	stopIslandBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	stopIslandBtn.Font = Enum.Font.GothamSemibold
+	stopIslandBtn.TextSize = 12
+	stopIslandBtn.Parent = tpPage
+	Instance.new("UICorner", stopIslandBtn).CornerRadius = UDim.new(0, 6)
+
+	local islandScroll = Instance.new("ScrollingFrame")
+	islandScroll.Size = UDim2.new(1, 0, 1, -80)
+	islandScroll.Position = UDim2.new(0, 0, 0, 78)
+	islandScroll.BackgroundColor3 = Color3.fromRGB(15, 17, 21)
+	islandScroll.BorderSizePixel = 0
+	islandScroll.ScrollBarThickness = 5
+	islandScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+	islandScroll.Parent = tpPage
+	Instance.new("UICorner", islandScroll).CornerRadius = UDim.new(0, 6)
+
+	local islandLayout = Instance.new("UIListLayout")
+	islandLayout.Padding = UDim.new(0, 4)
+	islandLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	islandLayout.Parent = islandScroll
+
+	local islandButtons = {}
+
+	local function refreshIslandList()
+		local seaKey, seaInfo = detectCurrentSea()
+		CurrentSeaKey = seaKey
+		CurrentSeaInfo = seaInfo
+		seaLabel.Text = "Море: " .. seaInfo.label
+		title.Text = "Fruits, Combat, Factory & TP | " .. seaKey
+
+		for _, child in ipairs(islandScroll:GetChildren()) do
+			if child:IsA("TextButton") then
+				child:Destroy()
+			end
+		end
+		table.clear(islandButtons)
+
+		local _, hrp = getCharacterParts()
+		local hrpPos = hrp and hrp.Position or nil
+
+		for i, isl in ipairs(seaInfo.islands) do
+			local dText = ""
+			if hrpPos then
+				dText = string.format(" (%.0fm)", (isl.pos - hrpPos).Magnitude)
+			end
+			local btn = Instance.new("TextButton")
+			btn.Size = UDim2.new(1, -8, 0, 28)
+			btn.LayoutOrder = i
+			btn.Font = Enum.Font.Gotham
+			btn.TextSize = 11
+			btn.TextColor3 = Color3.fromRGB(240, 240, 240)
+			btn.BackgroundColor3 = (State.SelectedIsland == isl.name) and Color3.fromRGB(70, 115, 200) or Color3.fromRGB(30, 34, 42)
+			btn.Text = isl.name .. dText
+			btn.Parent = islandScroll
+			Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
+			islandButtons[isl.name] = { button = btn, data = isl }
+
+			btn.MouseButton1Click:Connect(function()
+				State.SelectedIsland = isl.name
+				tpStatusLabel.Text = "Выбран: " .. isl.name
+				refreshIslandList()
+			end)
+		end
+
+		islandScroll.CanvasSize = UDim2.new(0, 0, 0, islandLayout.AbsoluteContentSize.Y + 8)
+	end
+
+	goIslandBtn.MouseButton1Click:Connect(function()
+		local isl = findIslandByName(State.SelectedIsland)
+		if not isl then
+			local list = getIslandList()
+			isl = list[1]
+			if isl then
+				State.SelectedIsland = isl.name
+			end
+		end
+		if isl then
+			tpStatusLabel.Text = "Лечу на: " .. isl.name
+			teleportOrFlyToIsland(isl)
+		end
+	end)
+
+	stopIslandBtn.MouseButton1Click:Connect(function()
+		stopFlight()
+		tpStatusLabel.Text = "Остановлено"
+	end)
+
+	refreshIslandList()
+
 	-- ==================== ОБЩИЙ ЦИКЛ ====================
 	RunService.Heartbeat:Connect(function()
 		local now = os.clock()
@@ -1424,7 +1709,7 @@ local function createTabbedUI()
 			local char, hrp = getCharacterParts()
 			if State.FactoryTarget and State.FactoryTarget.part and State.FactoryTarget.part.Parent and hrp then
 				State.FactoryStatusText = string.format("Фабрика найдена (%.0fm)", State.FactoryTarget.dist)
-				if not State.FlyingToFruit then
+				if not State.FlyingToFruit and not State.FlyingToIsland then
 					State.FlyingToFactory = true
 					local dToCore = (State.FactoryTarget.part.Position - hrp.Position).Magnitude
 					if dToCore > 18 then
@@ -1448,7 +1733,7 @@ local function createTabbedUI()
 
 		if now - State.LastDistTime >= Config.DistanceUpdateInterval then
 			State.LastDistTime = now
-			local char, hrp = getCharacterParts()
+			local _, hrp = getCharacterParts()
 			if hrp then
 				for name, info in pairs(State.ActiveFruits) do
 					if info.part and info.part.Parent then
@@ -1473,10 +1758,19 @@ local function createTabbedUI()
 					end
 				end
 
-				if Config.AutoNearestFruit and not State.SelectedFruit and not State.FlyingToFactory then
+				if Config.AutoNearestFruit and not State.SelectedFruit and not State.FlyingToFactory and not State.FlyingToIsland then
 					local nearName, nearEntry = getNearestFruitEntry()
 					if nearName and nearEntry and not State.FlyingToFruit then
 						beginFlightToFruitEntry(nearName, nearEntry, false)
+					end
+				end
+
+				if tpPage.Visible then
+					for _, item in pairs(islandButtons) do
+						if item.button and item.button.Parent and item.data then
+							local d = (item.data.pos - hrp.Position).Magnitude
+							item.button.Text = string.format("%s (%.0fm)", item.data.name, d)
+						end
 					end
 				end
 			end
