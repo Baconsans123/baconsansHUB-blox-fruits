@@ -35,6 +35,7 @@ local Config = {
 	AutoBuso = true,
 	AutoFactory = false,
 	FactoryWeaponType = "Melee",
+	SelectedFightingStyle = "Auto",
 }
 
 local CONFIG_FILE = "FruitCombat_Config.json"
@@ -53,6 +54,7 @@ local SAVABLE_KEYS = {
 	"AutoBuso",
 	"AutoFactory",
 	"FactoryWeaponType",
+	"SelectedFightingStyle",
 }
 
 local function saveConfig()
@@ -90,6 +92,9 @@ local function loadConfig()
 	Config.AttackRange = math.clamp(tonumber(Config.AttackRange) or 45, Config.MinAttackRange, Config.MaxAttackRange)
 	if Config.FactoryWeaponType ~= "Melee" and Config.FactoryWeaponType ~= "Fruit" and Config.FactoryWeaponType ~= "Sword" then
 		Config.FactoryWeaponType = "Melee"
+	end
+	if type(Config.SelectedFightingStyle) ~= "string" or Config.SelectedFightingStyle == "" then
+		Config.SelectedFightingStyle = "Auto"
 	end
 end
 
@@ -484,7 +489,7 @@ local SEA_DATA = {
 			{ name = "Snow Mountain", pos = Vector3.new(750, 402, -5270) },
 			{ name = "Hot and Cold", pos = Vector3.new(-5920, 16, -5025) },
 			{ name = "Cursed Ship", pos = Vector3.new(923, 125, 32850) },
-			{ name = Vector3.new(5410, 29, -6200), name = "Ice Castle" },
+			{ name = "Ice Castle", pos = Vector3.new(5410, 29, -6200) },
 			{ name = "Forgotten Island", pos = Vector3.new(-3032, 317, -10075) },
 			{ name = "Dark Arena", pos = Vector3.new(3780, 14, -3498) },
 		},
@@ -505,7 +510,6 @@ local SEA_DATA = {
 	},
 }
 
--- Чиним случайный элемент в Sea2 (если ключ/поле поменялись местами)
 for _, isl in ipairs(SEA_DATA.Sea2.islands) do
 	if typeof(isl.pos) == "string" and typeof(isl.name) == "Vector3" then
 		isl.name, isl.pos = isl.pos, isl.name
@@ -707,7 +711,22 @@ local function refreshFruitStockNow()
 	return State.StockText
 end
 
--- ==================== ВЫБОР ОРУЖИЯ ДЛЯ ФАБРИКИ / БОЯ ====================
+-- ==================== ВЫБОР СТИЛЯ БОЯ И ОРУЖИЯ ====================
+local FIGHTING_STYLES = {
+	"Combat",
+	"Black Leg",
+	"Electro",
+	"Fishman Karate",
+	"Dragon Claw",
+	"Dragon Breath",
+	"Superhuman",
+	"Death Step",
+	"Sharkman Karate",
+	"Electric Claw",
+	"Godhuman",
+	"Sanguine Art",
+}
+
 local SWORD_NAMES = {
 	"Katana", "Cutlass", "Dual Katana", "Iron Mace", "Shark Saw", "Triple Katana",
 	"Twin Hooks", "Pipe", "Bisento", "Dual-Headed Blade", "Dragon Trident",
@@ -717,8 +736,108 @@ local SWORD_NAMES = {
 	"Fox Lamp", "True Triple Katana",
 }
 
+local function isFightingStyleTool(tool)
+	if not tool or not tool:IsA("Tool") then
+		return false
+	end
+
+	local nameLower = string.lower(tool.Name)
+	local tipLower = string.lower(tostring(tool.ToolTip or ""))
+
+	if nameLower:find("fruit", 1, true)
+		or tipLower:find("fruit", 1, true)
+		or tipLower:find("sword", 1, true)
+		or tool:FindFirstChild("EatRemote", true) ~= nil
+	then
+		return false
+	end
+
+	if tipLower == "melee" or tipLower:find("fighting", 1, true) then
+		return true
+	end
+
+	for _, styleName in ipairs(FIGHTING_STYLES) do
+		if string.lower(styleName) == nameLower then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function findFightingStyleTool(char, preferredName)
+	local backpack = LocalPlayer:FindFirstChild("Backpack")
+	local searchContainers = { char, backpack }
+
+	if preferredName and preferredName ~= "" and preferredName ~= "Auto" then
+		for _, container in ipairs(searchContainers) do
+			if container then
+				for _, item in ipairs(container:GetChildren()) do
+					if item:IsA("Tool") and item.Name == preferredName and isFightingStyleTool(item) then
+						return item
+					end
+				end
+			end
+		end
+	end
+
+	for _, container in ipairs(searchContainers) do
+		if container then
+			for _, item in ipairs(container:GetChildren()) do
+				if item:IsA("Tool") and isFightingStyleTool(item) then
+					return item
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function equipFightingStyle(char, preferredName, force)
+	if not char then return nil end
+
+	local current = char:FindFirstChildOfClass("Tool")
+	if current and isFightingStyleTool(current) then
+		if not preferredName or preferredName == "" or preferredName == "Auto" or current.Name == preferredName then
+			return current
+		end
+	end
+
+	local now = os.clock()
+	if not force and (now - State.LastWeaponEquipTime) < 0.25 then
+		return current
+	end
+
+	local styleTool = findFightingStyleTool(char, preferredName)
+	if not styleTool then
+		return current
+	end
+
+	State.LastWeaponEquipTime = now
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if styleTool.Parent ~= char then
+		if hum then
+			pcall(function()
+				hum:EquipTool(styleTool)
+			end)
+		end
+		if styleTool.Parent ~= char then
+			pcall(function()
+				styleTool.Parent = char
+			end)
+		end
+	end
+
+	return char:FindFirstChildOfClass("Tool") or styleTool
+end
+
 local function classifyTool(tool)
 	if not tool or not tool:IsA("Tool") then return "Other" end
+	if isFightingStyleTool(tool) then
+		return "Melee"
+	end
+
 	local nameLower = string.lower(tool.Name)
 	local tip = tostring(tool.ToolTip or "")
 	local tipLower = string.lower(tip)
@@ -762,28 +881,16 @@ local function classifyTool(tool)
 		end
 	end
 
-	if tipLower:find("melee", 1, true)
-		or tipLower:find("fighting", 1, true)
-		or nameLower:find("combat", 1, true)
-		or nameLower:find("step", 1, true)
-		or nameLower:find("claw", 1, true)
-		or nameLower:find("karate", 1, true)
-		or nameLower:find("dragon", 1, true)
-		or nameLower:find("sanguine", 1, true)
-		or nameLower:find("godhuman", 1, true)
-		or nameLower:find("superhuman", 1, true)
-		or nameLower:find("death step", 1, true)
-		or nameLower:find("sharkman", 1, true)
-		or nameLower:find("electric claw", 1, true)
-	then
-		return "Melee"
-	end
-
-	return "Melee"
+	return "Other"
 end
 
 local function equipWeaponByType(char, weaponType, force)
 	if not char or not weaponType then return nil end
+
+	if weaponType == "Melee" then
+		return equipFightingStyle(char, Config.SelectedFightingStyle, force)
+	end
+
 	local current = char:FindFirstChildOfClass("Tool")
 	if current and classifyTool(current) == weaponType then
 		return current
@@ -2083,7 +2190,7 @@ local function createTabbedUI()
 	factoryNote.Font = Enum.Font.Gotham
 	factoryNote.TextSize = 11
 	factoryNote.TextWrapped = true
-	factoryNote.Text = "Берёт выбранное оружие, летит к фабрике, а при появлении фрукта летит за ним и возвращается на фабрику."
+	factoryNote.Text = "На «Бой» берёт именно стиль боя, летит к фабрике, а при появлении фрукта летит за ним и возвращается."
 	factoryNote.Parent = factoryPage
 	Instance.new("UICorner", factoryNote).CornerRadius = UDim.new(0, 6)
 
@@ -2280,7 +2387,6 @@ local function createTabbedUI()
 			refreshFruitButtons()
 		end
 
-		-- Перехват на фрукт при активной фабрике
 		if Config.AutoFactory and not State.FlyingToFruit and not State.FlyingToIsland then
 			local targetName, targetEntry = nil, nil
 			if State.SelectedFruit and State.ActiveFruits[State.SelectedFruit] then
