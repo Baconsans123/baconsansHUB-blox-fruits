@@ -334,7 +334,7 @@ local function safeInteract(obj, part)
 	end
 end
 
--- ==================== АВТОРАСПОЗНАВАНИЕ МОРЯ И ОСТРОВА ====================
+-- ==================== АВТОРАСПОЗНАВАНИЕ МОРЯ И ПОЛЁТ НА ОСТРОВА ====================
 local SEA_DATA = {
 	Sea1 = {
 		label = "Sea 1 (First Sea)",
@@ -395,7 +395,6 @@ local function detectCurrentSea()
 		return "Sea3", SEA_DATA.Sea3
 	end
 
-	-- Запасное распознавание по карте / NPC / координатам
 	local mapFolder = Workspace:FindFirstChild("Map")
 	if mapFolder then
 		if mapFolder:FindFirstChild("Turtle") or mapFolder:FindFirstChild("Castle") or mapFolder:FindFirstChild("Hydra") then
@@ -435,7 +434,7 @@ local function findIslandByName(name)
 	return nil
 end
 
-local function teleportOrFlyToIsland(island)
+local function flyToIsland(island, onArrived)
 	if not island then return false end
 	local _, hrp, hum = getCharacterParts()
 	if not hrp or not hum or hum.Health <= 0 then return false end
@@ -444,21 +443,12 @@ local function teleportOrFlyToIsland(island)
 	State.FlyingToFactory = false
 	State.FlyingToIsland = true
 
-	local targetPos = island.pos + Vector3.new(0, 6, 0)
-	local dist = (targetPos - hrp.Position).Magnitude
-
-	-- На очень большие расстояния (например Cursed Ship / далёкие острова) делаем быстрый безопасный шаг + доводку твином
-	if dist > 4500 then
-		setNoclip(true)
-		pcall(function()
-			hrp.CFrame = CFrame.new(targetPos + Vector3.new(0, 35, 0))
-		end)
-		task.wait(0.1)
-	end
-
-	flyToPosition(island.pos, Vector3.new(0, 6, 0), true, function()
+	flyToPosition(island.pos, Vector3.new(0, 8, 0), true, function()
 		State.FlyingToIsland = false
 		setNoclip(false)
+		if onArrived then
+			onArrived()
+		end
 	end)
 	return true
 end
@@ -1052,7 +1042,7 @@ local function createTabbedUI()
 	title.Size = UDim2.new(1, -16, 0, 24)
 	title.Position = UDim2.new(0, 8, 0, 6)
 	title.BackgroundTransparency = 1
-	title.Text = "Fruits, Combat, Factory & TP | " .. CurrentSeaKey
+	title.Text = "Fruits, Combat, Factory & Fly | " .. CurrentSeaKey
 	title.TextColor3 = Color3.fromRGB(255, 220, 90)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 12
@@ -1558,7 +1548,7 @@ local function createTabbedUI()
 	factoryNote.Parent = factoryPage
 	Instance.new("UICorner", factoryNote).CornerRadius = UDim.new(0, 6)
 
-	-- ==================== ВКЛАДКА ISLANDS (АВТОРАСПОЗНАВАНИЕ МОРЯ) ====================
+	-- ==================== ВКЛАДКА ISLANDS (АВТОРАСПОЗНАВАНИЕ МОРЯ + ПОЛЁТ) ====================
 	local seaLabel = Instance.new("TextLabel")
 	seaLabel.Size = UDim2.new(1, 0, 0, 20)
 	seaLabel.Position = UDim2.new(0, 0, 0, 0)
@@ -1574,7 +1564,7 @@ local function createTabbedUI()
 	tpStatusLabel.Size = UDim2.new(1, 0, 0, 18)
 	tpStatusLabel.Position = UDim2.new(0, 0, 0, 20)
 	tpStatusLabel.BackgroundTransparency = 1
-	tpStatusLabel.Text = "Выбери остров для перелёта/ТП"
+	tpStatusLabel.Text = "Выбери остров для полёта"
 	tpStatusLabel.TextColor3 = Color3.fromRGB(120, 220, 170)
 	tpStatusLabel.Font = Enum.Font.GothamSemibold
 	tpStatusLabel.TextSize = 11
@@ -1585,7 +1575,7 @@ local function createTabbedUI()
 	goIslandBtn.Size = UDim2.new(0.49, -2, 0, 28)
 	goIslandBtn.Position = UDim2.new(0, 0, 0, 44)
 	goIslandBtn.BackgroundColor3 = Color3.fromRGB(46, 139, 87)
-	goIslandBtn.Text = "Лететь/ТП"
+	goIslandBtn.Text = "Лететь к острову"
 	goIslandBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	goIslandBtn.Font = Enum.Font.GothamSemibold
 	goIslandBtn.TextSize = 12
@@ -1596,7 +1586,7 @@ local function createTabbedUI()
 	stopIslandBtn.Size = UDim2.new(0.49, -2, 0, 28)
 	stopIslandBtn.Position = UDim2.new(0.51, 2, 0, 44)
 	stopIslandBtn.BackgroundColor3 = Color3.fromRGB(155, 52, 52)
-	stopIslandBtn.Text = "Стоп"
+	stopIslandBtn.Text = "Стоп полёт"
 	stopIslandBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	stopIslandBtn.Font = Enum.Font.GothamSemibold
 	stopIslandBtn.TextSize = 12
@@ -1625,7 +1615,7 @@ local function createTabbedUI()
 		CurrentSeaKey = seaKey
 		CurrentSeaInfo = seaInfo
 		seaLabel.Text = "Море: " .. seaInfo.label
-		title.Text = "Fruits, Combat, Factory & TP | " .. seaKey
+		title.Text = "Fruits, Combat, Factory & Fly | " .. seaKey
 
 		for _, child in ipairs(islandScroll:GetChildren()) do
 			if child:IsA("TextButton") then
@@ -1674,14 +1664,16 @@ local function createTabbedUI()
 			end
 		end
 		if isl then
-			tpStatusLabel.Text = "Лечу на: " .. isl.name
-			teleportOrFlyToIsland(isl)
+			tpStatusLabel.Text = "Лечу к: " .. isl.name
+			flyToIsland(isl, function()
+				tpStatusLabel.Text = "Прилетел: " .. isl.name
+			end)
 		end
 	end)
 
 	stopIslandBtn.MouseButton1Click:Connect(function()
 		stopFlight()
-		tpStatusLabel.Text = "Остановлено"
+		tpStatusLabel.Text = "Полёт остановлен"
 	end)
 
 	refreshIslandList()
