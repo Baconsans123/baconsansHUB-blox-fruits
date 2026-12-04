@@ -915,25 +915,35 @@ local function createBillboard(adornee, text, color, sizeVec, pGui, guiName)
 	local bg = Instance.new("BillboardGui")
 	bg.Name = guiName
 	bg.Adornee = adornee
-	bg.Size = sizeVec or UDim2.new(0, 220, 0, 40)
+	bg.Size = sizeVec or UDim2.new(0, 190, 0, 42)
 	bg.StudsOffset = Vector3.new(0, 2.5, 0)
 	bg.AlwaysOnTop = true
 	bg.Enabled = true
 	bg.LightInfluence = 0
 	bg.MaxDistance = 25000
 
+	local pill = Instance.new("Frame")
+	pill.Name = "Pill"
+	pill.Size = UDim2.new(1, 0, 1, 0)
+	pill.BackgroundColor3 = Color3.fromRGB(12, 15, 22)
+	pill.BackgroundTransparency = 0.35
+	pill.BorderSizePixel = 0
+	pill.Parent = bg
+	Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 6)
+
 	local lbl = Instance.new("TextLabel")
 	lbl.Name = "Label"
-	lbl.Size = UDim2.new(1, 0, 1, 0)
+	lbl.Size = UDim2.new(1, -6, 1, -4)
+	lbl.Position = UDim2.new(0, 3, 0, 2)
 	lbl.BackgroundTransparency = 1
 	lbl.Text = text
 	lbl.TextColor3 = color
 	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
 	lbl.TextStrokeTransparency = 0
 	lbl.Font = Enum.Font.GothamBold
-	lbl.TextSize = 13
+	lbl.TextSize = 14
 	lbl.TextWrapped = true
-	lbl.Parent = bg
+	lbl.Parent = pill
 
 	bg.Parent = pGui
 	return bg
@@ -948,7 +958,8 @@ local function upsertBillboard(mapTbl, key, adornee, text, color, sizeVec, pGui,
 		if existing.Adornee ~= adornee then
 			existing.Adornee = adornee
 		end
-		local lbl = existing:FindFirstChild("Label")
+		local pill = existing:FindFirstChild("Pill")
+		local lbl = pill and pill:FindFirstChild("Label")
 		if lbl then
 			lbl.TextColor3 = color
 			if lbl.Text ~= text then
@@ -983,7 +994,7 @@ local function syncFruitESP(pGui)
 			local isSelected = (State.SelectedFruit == name)
 			local txt = string.format("[%s]\n%d M", name, meters)
 			local accent = isSelected and Color3.fromRGB(80, 255, 175) or Color3.fromRGB(255, 225, 70)
-			upsertBillboard(State.FruitESPGuis, key, part, txt, accent, UDim2.new(0, 220, 0, 40), pGui, "FruitESP_Billboard")
+			upsertBillboard(State.FruitESPGuis, key, part, txt, accent, UDim2.new(0, 195, 0, 42), pGui, "FruitESP_Billboard")
 		end
 	end
 
@@ -1018,8 +1029,8 @@ local function syncLocationESP(pGui)
 			local key = tostring(loc:GetDebugId())
 			validIds[key] = true
 			local meters = anchor and formatMeters((anchor - loc.Position).Magnitude) or 0
-			local txt = string.format("%s\n%d M", loc.Name, meters)
-			upsertBillboard(State.LocationESPGuis, key, loc, txt, Color3.fromRGB(98, 252, 252), UDim2.new(0, 210, 0, 38), pGui, "LocationESP_Billboard")
+			local txt = string.format("[%s]\n%d M", loc.Name, meters)
+			upsertBillboard(State.LocationESPGuis, key, loc, txt, Color3.fromRGB(98, 252, 252), UDim2.new(0, 185, 0, 40), pGui, "LocationESP_Billboard")
 		end
 	end
 
@@ -1055,8 +1066,8 @@ local function syncDealerESP(pGui)
 				local key = tostring(child:GetDebugId())
 				validIds[key] = true
 				local meters = anchor and formatMeters((anchor - hrp.Position).Magnitude) or 0
-				local txt = string.format("%s\n%d M", child.Name, meters)
-				upsertBillboard(State.DealerESPGuis, key, hrp, txt, Color3.fromRGB(80, 245, 245), UDim2.new(0, 220, 0, 40), pGui, "DealerESP_Billboard")
+				local txt = string.format("[%s]\n%d M", child.Name, meters)
+				upsertBillboard(State.DealerESPGuis, key, hrp, txt, Color3.fromRGB(80, 245, 245), UDim2.new(0, 210, 0, 42), pGui, "DealerESP_Billboard")
 			end
 		end
 	end
@@ -1307,38 +1318,106 @@ local function createTabbedUI()
 	local screenGui = Instance.new("ScreenGui")
 	screenGui.Name = "FruitCombatTabbedMenu"
 	screenGui.ResetOnSpawn = false
+	screenGui.IgnoreGuiInset = true
 	screenGui.Parent = pGui
 
+	local panelW, panelH = 360, 455
 	local main = Instance.new("Frame")
-	main.Size = UDim2.new(0, 380, 0, 490)
-	main.Position = UDim2.new(0, 20, 0.5, -245)
+	main.Size = UDim2.new(0, panelW, 0, panelH)
+	main.Position = UDim2.new(0, 16, 0, 70)
 	main.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
 	main.BorderSizePixel = 0
 	main.Active = true
-	main.Draggable = true
 	main.Parent = screenGui
 	Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
 
+	local function clampMainPosition()
+		local cam = Workspace.CurrentCamera
+		local viewSize = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		local curW = main.AbsoluteSize.X > 0 and main.AbsoluteSize.X or panelW
+		local curH = main.AbsoluteSize.Y > 0 and main.AbsoluteSize.Y or panelH
+		local minX = 6
+		local minY = 6
+		local maxX = math.max(minX, viewSize.X - curW - 6)
+		local maxY = math.max(minY, viewSize.Y - curH - 6)
+		local x = math.clamp(main.AbsolutePosition.X, minX, maxX)
+		local y = math.clamp(main.AbsolutePosition.Y, minY, maxY)
+		main.Position = UDim2.new(0, x, 0, y)
+	end
+
+	-- Кастомное перетаскивание с удержанием внутри экрана
+	local draggingWindow = false
+	local dragOffset = Vector2.zero
+	local minimized = false
+
+	main.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingWindow = true
+			dragOffset = Vector2.new(input.Position.X, input.Position.Y) - main.AbsolutePosition
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if draggingWindow and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local targetPos = Vector2.new(input.Position.X, input.Position.Y) - dragOffset
+			main.Position = UDim2.new(0, targetPos.X, 0, targetPos.Y)
+			clampMainPosition()
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			draggingWindow = false
+			clampMainPosition()
+		end
+	end)
+
 	local function buildHeaderText()
-		return string.format("Fruits, Combat & Fly | %s | Srv: %s", CurrentSeaKey, getServerClockText())
+		return string.format("Fruits & Combat | %s | %s", CurrentSeaKey, getServerClockText())
 	end
 
 	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, -16, 0, 24)
+	title.Size = UDim2.new(1, -46, 0, 24)
 	title.Position = UDim2.new(0, 8, 0, 6)
 	title.BackgroundTransparency = 1
 	title.Text = buildHeaderText()
 	title.TextColor3 = Color3.fromRGB(255, 220, 90)
 	title.Font = Enum.Font.GothamBold
-	title.TextSize = 12
+	title.TextSize = 11
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.Parent = main
+
+	local minBtn = Instance.new("TextButton")
+	minBtn.Size = UDim2.new(0, 26, 0, 22)
+	minBtn.Position = UDim2.new(1, -34, 0, 7)
+	minBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 50)
+	minBtn.Text = "-"
+	minBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
+	minBtn.Font = Enum.Font.GothamBold
+	minBtn.TextSize = 14
+	minBtn.Parent = main
+	Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
 
 	local tabsBar = Instance.new("Frame")
 	tabsBar.Size = UDim2.new(1, -16, 0, 28)
 	tabsBar.Position = UDim2.new(0, 8, 0, 34)
 	tabsBar.BackgroundTransparency = 1
 	tabsBar.Parent = main
+
+	local pageContainer = Instance.new("Frame")
+	pageContainer.Size = UDim2.new(1, -16, 1, -72)
+	pageContainer.Position = UDim2.new(0, 8, 0, 68)
+	pageContainer.BackgroundTransparency = 1
+	pageContainer.Parent = main
+
+	minBtn.MouseButton1Click:Connect(function()
+		minimized = not minimized
+		tabsBar.Visible = not minimized
+		pageContainer.Visible = not minimized
+		minBtn.Text = minimized and "+" or "-"
+		main.Size = minimized and UDim2.new(0, panelW, 0, 36) or UDim2.new(0, panelW, 0, panelH)
+		clampMainPosition()
+	end)
 
 	local tabDefs = {
 		{ id = "Fruits", label = "Fruits" },
@@ -1350,12 +1429,6 @@ local function createTabbedUI()
 
 	local tabButtons = {}
 	local pages = {}
-
-	local pageContainer = Instance.new("Frame")
-	pageContainer.Size = UDim2.new(1, -16, 1, -72)
-	pageContainer.Position = UDim2.new(0, 8, 0, 68)
-	pageContainer.BackgroundTransparency = 1
-	pageContainer.Parent = main
 
 	local function selectTab(tabName)
 		for id, page in pairs(pages) do
@@ -2007,7 +2080,7 @@ local function createTabbedUI()
 	Instance.new("UICorner", stockScroll).CornerRadius = UDim.new(0, 6)
 
 	local stockLabel = Instance.new("TextLabel")
-	stockLabel.Size = UDim2.new(1, -12, 0, 340)
+	stockLabel.Size = UDim2.new(1, -12, 0, 200)
 	stockLabel.Position = UDim2.new(0, 6, 0, 6)
 	stockLabel.BackgroundTransparency = 1
 	stockLabel.Text = State.StockText
@@ -2022,9 +2095,9 @@ local function createTabbedUI()
 	local function applyStockText(txt)
 		stockLabel.Text = txt
 		local lineCount = select(2, txt:gsub("\n", "\n")) + 1
-		local neededH = math.max(lineCount * 18 + 16, 120)
+		local neededH = math.max(lineCount * 18 + 16, 140)
 		stockLabel.Size = UDim2.new(1, -12, 0, neededH)
-		stockScroll.CanvasSize = UDim2.new(0, 0, 0, neededH + 12)
+		stockScroll.CanvasSize = UDim2.new(0, 0, 0, neededH + 16)
 	end
 
 	refreshStockBtn.MouseButton1Click:Connect(function()
