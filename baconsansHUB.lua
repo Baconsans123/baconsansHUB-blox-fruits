@@ -29,7 +29,7 @@ local Config = {
 	LocationESP = false,
 	DealerESP = false,
 	AutoCollectFruit = true,
-	AutoNearestFruit = false,
+	AutoNearestFruit = true,
 	AutoStoreFruit = true,
 	FastAttack = true,
 	AutoBuso = true,
@@ -114,6 +114,7 @@ local State = {
 	LastStoreTime = 0,
 	LastDistTime = 0,
 	LastStockTime = 0,
+	LastWeaponEquipTime = 0,
 	PendingRescanAt = nil,
 	FruitESPGuis = {},
 	LocationESPGuis = {},
@@ -483,7 +484,7 @@ local SEA_DATA = {
 			{ name = "Snow Mountain", pos = Vector3.new(750, 402, -5270) },
 			{ name = "Hot and Cold", pos = Vector3.new(-5920, 16, -5025) },
 			{ name = "Cursed Ship", pos = Vector3.new(923, 125, 32850) },
-			{ name = "Ice Castle", pos = Vector3.new(5410, 29, -6200) },
+			{ name = Vector3.new(5410, 29, -6200), name = "Ice Castle" },
 			{ name = "Forgotten Island", pos = Vector3.new(-3032, 317, -10075) },
 			{ name = "Dark Arena", pos = Vector3.new(3780, 14, -3498) },
 		},
@@ -503,6 +504,13 @@ local SEA_DATA = {
 		},
 	},
 }
+
+-- Чиним случайный элемент в Sea2 (если ключ/поле поменялись местами)
+for _, isl in ipairs(SEA_DATA.Sea2.islands) do
+	if typeof(isl.pos) == "string" and typeof(isl.name) == "Vector3" then
+		isl.name, isl.pos = isl.pos, isl.name
+	end
+end
 
 local function detectCurrentSea()
 	local placeId = game.PlaceId
@@ -715,11 +723,36 @@ local function classifyTool(tool)
 	local tip = tostring(tool.ToolTip or "")
 	local tipLower = string.lower(tip)
 
-	if tipLower:find("fruit", 1, true) or tool:FindFirstChild("EatRemote") or nameLower:find("fruit", 1, true) then
+	if tipLower:find("fruit", 1, true)
+		or tipLower:find("blossom", 1, true)
+		or tool:FindFirstChild("EatRemote", true) ~= nil
+		or nameLower:find("fruit", 1, true)
+	then
 		return "Fruit"
 	end
 
-	if tipLower:find("sword", 1, true) or nameLower:find("sword", 1, true) or nameLower:find("katana", 1, true) or nameLower:find("blade", 1, true) or nameLower:find("trident", 1, true) or nameLower:find("scythe", 1, true) or nameLower:find("anchor", 1, true) then
+	if tipLower:find("sword", 1, true)
+		or nameLower:find("sword", 1, true)
+		or nameLower:find("katana", 1, true)
+		or nameLower:find("blade", 1, true)
+		or nameLower:find("trident", 1, true)
+		or nameLower:find("scythe", 1, true)
+		or nameLower:find("anchor", 1, true)
+		or nameLower:find("cutlass", 1, true)
+		or nameLower:find("bisento", 1, true)
+		or nameLower:find("jitte", 1, true)
+		or nameLower:find("longsword", 1, true)
+		or nameLower:find("rengoku", 1, true)
+		or nameLower:find("saber", 1, true)
+		or nameLower:find("saddi", 1, true)
+		or nameLower:find("shisui", 1, true)
+		or nameLower:find("tushita", 1, true)
+		or nameLower:find("wando", 1, true)
+		or nameLower:find("yama", 1, true)
+		or nameLower:find("canvander", 1, true)
+		or nameLower:find("pole", 1, true)
+		or nameLower:find("fox lamp", 1, true)
+	then
 		return "Sword"
 	end
 
@@ -729,29 +762,56 @@ local function classifyTool(tool)
 		end
 	end
 
-	if tipLower:find("melee", 1, true) or tipLower:find("fighting", 1, true) or nameLower:find("combat", 1, true) or nameLower:find("step", 1, true) or nameLower:find("claw", 1, true) or nameLower:find("karate", 1, true) or nameLower:find("dragon", 1, true) or nameLower:find("sanguine", 1, true) or nameLower:find("godhuman", 1, true) then
+	if tipLower:find("melee", 1, true)
+		or tipLower:find("fighting", 1, true)
+		or nameLower:find("combat", 1, true)
+		or nameLower:find("step", 1, true)
+		or nameLower:find("claw", 1, true)
+		or nameLower:find("karate", 1, true)
+		or nameLower:find("dragon", 1, true)
+		or nameLower:find("sanguine", 1, true)
+		or nameLower:find("godhuman", 1, true)
+		or nameLower:find("superhuman", 1, true)
+		or nameLower:find("death step", 1, true)
+		or nameLower:find("sharkman", 1, true)
+		or nameLower:find("electric claw", 1, true)
+	then
 		return "Melee"
 	end
 
 	return "Melee"
 end
 
-local function equipWeaponByType(char, weaponType)
+local function equipWeaponByType(char, weaponType, force)
 	if not char or not weaponType then return nil end
 	local current = char:FindFirstChildOfClass("Tool")
 	if current and classifyTool(current) == weaponType then
 		return current
 	end
 
+	local now = os.clock()
+	if not force and (now - State.LastWeaponEquipTime) < 0.25 then
+		return current
+	end
+
+	local hum = char:FindFirstChildOfClass("Humanoid")
 	local backpack = LocalPlayer:FindFirstChild("Backpack")
 	if not backpack then return current end
 
 	for _, item in ipairs(backpack:GetChildren()) do
 		if item:IsA("Tool") and classifyTool(item) == weaponType then
-			pcall(function()
-				item.Parent = char
-			end)
-			return item
+			State.LastWeaponEquipTime = now
+			if hum then
+				pcall(function()
+					hum:EquipTool(item)
+				end)
+			end
+			if item.Parent ~= char then
+				pcall(function()
+					item.Parent = char
+				end)
+			end
+			return char:FindFirstChildOfClass("Tool") or item
 		end
 	end
 
@@ -927,6 +987,17 @@ local function findFactoryTarget()
 		}
 	end
 
+	return nil
+end
+
+local function getFactoryGoalPos(target)
+	if not target then return nil end
+	if target.part and target.part.Parent then
+		return target.part.Position
+	end
+	if target.pos then
+		return target.pos
+	end
 	return nil
 end
 
@@ -1194,15 +1265,13 @@ local function executeFastAttackCycle()
 
 	ensureBuso(char)
 
+	if Config.AutoFactory then
+		equipWeaponByType(char, Config.FactoryWeaponType, false)
+	end
+
 	if not Config.FastAttack then return end
 
 	local tool = char:FindFirstChildOfClass("Tool")
-	if Config.AutoFactory and State.FactoryTarget and State.FactoryTarget.part and State.FactoryTarget.part.Parent then
-		if (State.FactoryTarget.part.Position - hrp.Position).Magnitude <= (Config.AttackRange + 25) then
-			tool = equipWeaponByType(char, Config.FactoryWeaponType) or tool
-		end
-	end
-
 	if not tool then return end
 
 	local targets = collectHitParts(hrp, Config.AttackRange)
@@ -1230,7 +1299,7 @@ do
 			else
 				task.wait(delaySec)
 			end
-			if Config.FastAttack or Config.AutoBuso then
+			if Config.FastAttack or Config.AutoBuso or Config.AutoFactory then
 				pcall(executeFastAttackCycle)
 			end
 		end
@@ -1419,7 +1488,6 @@ local function createTabbedUI()
 		end
 	end
 
-	-- Плавное перетаскивание за шапку (без дёрганий и перезаписи во время движения)
 	local draggingWindow = false
 	local dragStartMouse = Vector2.zero
 	local dragStartPos = UDim2.zero
@@ -1713,6 +1781,24 @@ local function createTabbedUI()
 		scroll.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 8)
 	end
 
+	local function resumeFactoryIfEnabled()
+		if not Config.AutoFactory then return end
+		State.FactoryTarget = findFactoryTarget()
+		local goalPos = getFactoryGoalPos(State.FactoryTarget)
+		if not goalPos then return end
+		State.FlightToken += 1
+		local token = State.FlightToken
+		State.FlyingToFruit = false
+		State.FlyingToIsland = false
+		State.FlyingToFactory = true
+		State.LastFactoryScanTime = 0
+		flyToPosition(goalPos, Vector3.new(0, 14, 0), true, function()
+			if State.FlightToken == token then
+				setNoclip(false)
+			end
+		end)
+	end
+
 	local function beginFlightToFruitEntry(name, entry, strictTarget)
 		if not entry or not entry.part or not entry.part.Parent then return end
 		State.FlightToken += 1
@@ -1720,6 +1806,19 @@ local function createTabbedUI()
 		State.FlyingToFactory = false
 		State.FlyingToIsland = false
 		State.FlyingToFruit = true
+
+		local function finishFruitRun(statusText)
+			State.FlyingToFruit = false
+			if statusText then
+				distLabel.Text = statusText
+			end
+			if Config.AutoFactory then
+				resumeFactoryIfEnabled()
+			elseif not (not strictTarget and Config.AutoNearestFruit) then
+				cancelActiveTweenOnly()
+				setNoclip(false)
+			end
+		end
 
 		local function stepToFruit()
 			if State.FlightToken ~= token or not State.FlyingToFruit then
@@ -1738,8 +1837,7 @@ local function createTabbedUI()
 						return
 					end
 				end
-				stopFlight()
-				distLabel.Text = (not strictTarget and Config.AutoNearestFruit) and "Фрукт взят — жду новый..." or "Фрукт исчез"
+				finishFruitRun(Config.AutoFactory and "Фрукт взят — возвращаюсь на фабрику..." or "Фрукт исчез")
 				return
 			end
 
@@ -1754,8 +1852,7 @@ local function createTabbedUI()
 				if Config.AutoStoreFruit then
 					task.delay(0.3, storeOwnedFruitsNow)
 				end
-				stopFlight()
-				distLabel.Text = "Прилетел к фрукту"
+				finishFruitRun(Config.AutoFactory and "Фрукт взят — возвращаюсь на фабрику..." or "Прилетел к фрукту")
 				return
 			end
 
@@ -1919,7 +2016,13 @@ local function createTabbedUI()
 		Config.AutoFactory = not Config.AutoFactory
 		refreshAutoFactoryBtn()
 		saveConfig()
-		if not Config.AutoFactory and State.FlyingToFactory then
+		if Config.AutoFactory then
+			local char = LocalPlayer.Character
+			if char then
+				equipWeaponByType(char, Config.FactoryWeaponType, true)
+			end
+			State.LastFactoryScanTime = 0
+		elseif State.FlyingToFactory then
 			stopFlight()
 		end
 	end)
@@ -1964,6 +2067,10 @@ local function createTabbedUI()
 			Config.FactoryWeaponType = wInfo.id
 			refreshWeaponButtons()
 			saveConfig()
+			local char = LocalPlayer.Character
+			if char then
+				equipWeaponByType(char, Config.FactoryWeaponType, true)
+			end
 		end)
 	end
 	refreshWeaponButtons()
@@ -1976,7 +2083,7 @@ local function createTabbedUI()
 	factoryNote.Font = Enum.Font.Gotham
 	factoryNote.TextSize = 11
 	factoryNote.TextWrapped = true
-	factoryNote.Text = "Летит к фабрике / ядру (в т.ч. если ядро ещё не прогрузилось) и бьёт выбранным оружием."
+	factoryNote.Text = "Берёт выбранное оружие, летит к фабрике, а при появлении фрукта летит за ним и возвращается на фабрику."
 	factoryNote.Parent = factoryPage
 	Instance.new("UICorner", factoryNote).CornerRadius = UDim.new(0, 6)
 
@@ -2173,6 +2280,20 @@ local function createTabbedUI()
 			refreshFruitButtons()
 		end
 
+		-- Перехват на фрукт при активной фабрике
+		if Config.AutoFactory and not State.FlyingToFruit and not State.FlyingToIsland then
+			local targetName, targetEntry = nil, nil
+			if State.SelectedFruit and State.ActiveFruits[State.SelectedFruit] then
+				targetName = State.SelectedFruit
+				targetEntry = State.ActiveFruits[State.SelectedFruit]
+			elseif Config.AutoNearestFruit then
+				targetName, targetEntry = getNearestFruitEntry()
+			end
+			if targetName and targetEntry then
+				beginFlightToFruitEntry(targetName, targetEntry, State.SelectedFruit == targetName and not Config.AutoNearestFruit)
+			end
+		end
+
 		if Config.AutoStoreFruit and (now - State.LastStoreTime >= Config.StoreInterval) then
 			State.LastStoreTime = now
 			task.spawn(storeOwnedFruitsNow)
@@ -2190,27 +2311,21 @@ local function createTabbedUI()
 			State.LastFactoryScanTime = now
 			State.FactoryTarget = findFactoryTarget()
 			local char, hrp = getCharacterParts()
-			if State.FactoryTarget and hrp then
-				if State.FactoryTarget.part and State.FactoryTarget.part.Parent then
-					State.FactoryStatusText = string.format("Фабрика найдена (%.0fm)", State.FactoryTarget.dist)
-					if not State.FlyingToFruit and not State.FlyingToIsland then
-						State.FlyingToFactory = true
-						local dToCore = (State.FactoryTarget.part.Position - hrp.Position).Magnitude
-						if dToCore > 18 then
-							flyToPosition(State.FactoryTarget.part.Position, Vector3.new(0, 14, 0), false, nil)
-						end
-					end
-					if char then
-						equipWeaponByType(char, Config.FactoryWeaponType)
-					end
-				elseif State.FactoryTarget.pos then
-					State.FactoryStatusText = string.format("Полёт к фабрике (%.0fm)", State.FactoryTarget.dist)
-					if not State.FlyingToFruit and not State.FlyingToIsland then
-						State.FlyingToFactory = true
-						local dToPos = (State.FactoryTarget.pos - hrp.Position).Magnitude
-						if dToPos > 18 then
-							flyToPosition(State.FactoryTarget.pos, Vector3.new(0, 14, 0), false, nil)
-						end
+			if char then
+				equipWeaponByType(char, Config.FactoryWeaponType, false)
+			end
+
+			local goalPos = getFactoryGoalPos(State.FactoryTarget)
+			if goalPos and hrp then
+				local distToGoal = (goalPos - hrp.Position).Magnitude
+				State.FactoryStatusText = State.FactoryTarget.part
+					and string.format("Фабрика найдена (%.0fm)", distToGoal)
+					or string.format("Полёт к фабрике (%.0fm)", distToGoal)
+
+				if not State.FlyingToFruit and not State.FlyingToIsland then
+					State.FlyingToFactory = true
+					if distToGoal > 18 then
+						flyToPosition(goalPos, Vector3.new(0, 14, 0), false, nil)
 					end
 				end
 			else
