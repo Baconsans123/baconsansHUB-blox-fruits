@@ -145,7 +145,16 @@ if LocalPlayer.Character then
 	rebuildCollidableCache(LocalPlayer.Character)
 end
 
-local function canonicalFruitName(rawName)
+local function canonicalFruitName(objOrRaw)
+	local rawName = objOrRaw
+	if typeof(objOrRaw) == "Instance" then
+		local orig = objOrRaw:GetAttribute("OriginalName")
+		if typeof(orig) == "string" and orig ~= "" then
+			rawName = orig
+		else
+			rawName = objOrRaw.Name
+		end
+	end
 	if typeof(rawName) ~= "string" then return "" end
 	local s = rawName:gsub("^%s+", ""):gsub("%s+$", "")
 	s = s:gsub("%s*%[?%-?%s*[Ff][Rr][Uu][Ii][Tt]%s*%]?%s*$", "")
@@ -191,6 +200,8 @@ local function isExcludedName(name)
 		or lower:find("remover", 1, true)
 		or lower:find("blossom", 1, true)
 		or lower:find("tree", 1, true)
+		or lower:find("boat", 1, true)
+		or lower:find("ship", 1, true)
 end
 
 local function isInsidePlayer(obj)
@@ -211,7 +222,9 @@ local function isFruitInstance(obj)
 
 	if obj:IsA("Tool") then
 		local lower = string.lower(obj.Name)
+		local tipLower = string.lower(tostring(obj.ToolTip or ""))
 		local hasMarker = lower:find("fruit", 1, true) ~= nil
+			or tipLower:find("fruit", 1, true) ~= nil
 			or obj:FindFirstChild("EatRemote", true) ~= nil
 			or obj:FindFirstChild("Fruit", true) ~= nil
 			or obj:GetAttribute("OriginalName") ~= nil
@@ -479,7 +492,7 @@ local function getFruitStoreKey(item)
 	if typeof(orig) == "string" and orig ~= "" then
 		return orig
 	end
-	local clean = canonicalFruitName(item.Name)
+	local clean = canonicalFruitName(item)
 	if clean ~= "" then
 		return clean .. " Fruit"
 	end
@@ -568,7 +581,7 @@ end
 local function registerFruit(obj, nextMap, hrpPos)
 	if not isFruitInstance(obj) then return end
 	local part = getTargetPart(obj)
-	local cleanName = canonicalFruitName(obj.Name)
+	local cleanName = canonicalFruitName(obj)
 	if not part or cleanName == "" then return end
 
 	local dist = hrpPos and (part.Position - hrpPos).Magnitude or 0
@@ -588,11 +601,8 @@ local function collectFromContainer(container, nextMap, hrpPos)
 	for _, child in ipairs(container:GetChildren()) do
 		registerFruit(child, nextMap, hrpPos)
 		if child:IsA("Folder") or child:IsA("Model") then
-			local lower = string.lower(child.Name)
-			if lower:find("fruit", 1, true) or lower:find("drop", 1, true) or lower:find("spawn", 1, true) then
-				for _, sub in ipairs(child:GetChildren()) do
-					registerFruit(sub, nextMap, hrpPos)
-				end
+			for _, sub in ipairs(child:GetChildren()) do
+				registerFruit(sub, nextMap, hrpPos)
 			end
 		end
 	end
@@ -1211,13 +1221,24 @@ local function createTabbedUI()
 	Instance.new("UICorner", autoNearestBtn).CornerRadius = UDim.new(0, 6)
 
 	local autoStoreBtn = Instance.new("TextButton")
-	autoStoreBtn.Size = UDim2.new(1, 0, 0, 26)
+	autoStoreBtn.Size = UDim2.new(0.65, -2, 0, 26)
 	autoStoreBtn.Position = UDim2.new(0, 0, 0, 152)
 	autoStoreBtn.Font = Enum.Font.GothamSemibold
 	autoStoreBtn.TextSize = 11
 	autoStoreBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	autoStoreBtn.Parent = fruitsPage
 	Instance.new("UICorner", autoStoreBtn).CornerRadius = UDim.new(0, 6)
+
+	local rescanBtn = Instance.new("TextButton")
+	rescanBtn.Size = UDim2.new(0.33, 0, 0, 26)
+	rescanBtn.Position = UDim2.new(0.67, 0, 0, 152)
+	rescanBtn.BackgroundColor3 = Color3.fromRGB(48, 54, 66)
+	rescanBtn.Text = "Скан сейчас"
+	rescanBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	rescanBtn.Font = Enum.Font.GothamSemibold
+	rescanBtn.TextSize = 11
+	rescanBtn.Parent = fruitsPage
+	Instance.new("UICorner", rescanBtn).CornerRadius = UDim.new(0, 6)
 
 	local function refreshFruitEspBtn()
 		fruitEspBtn.BackgroundColor3 = Config.FruitESP and Color3.fromRGB(58, 105, 190) or Color3.fromRGB(40, 44, 54)
@@ -1291,7 +1312,7 @@ local function createTabbedUI()
 		table.clear(fruitButtons)
 
 		if #State.SortedFruitNames == 0 then
-			statusLabel.Text = Config.AutoNearestFruit and "Фруктов нет — жду спавн..." or "Фруктов на карте нет"
+			statusLabel.Text = Config.AutoNearestFruit and "На сервере фруктов нет — жду..." or "На сервере фруктов нет"
 			scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 			return
 		end
@@ -1326,6 +1347,18 @@ local function createTabbedUI()
 
 		scroll.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 8)
 	end
+
+	rescanBtn.MouseButton1Click:Connect(function()
+		scanFruitsNow()
+		lastRenderedSig = ""
+		refreshFruitButtons()
+		syncFruitESP(pGui)
+		if #State.SortedFruitNames == 0 then
+			distLabel.Text = "Свободных фруктов на сервере нет"
+		else
+			distLabel.Text = "Найдено фруктов: " .. #State.SortedFruitNames
+		end
+	end)
 
 	local function beginFlightToFruitEntry(name, entry, strictTarget)
 		if not entry or not entry.part or not entry.part.Parent then return end
