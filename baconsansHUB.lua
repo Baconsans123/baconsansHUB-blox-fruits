@@ -11,8 +11,8 @@ local Config = {
 	TweenSpeed = 260,
 	MinSpeed = 50,
 	MaxSpeed = 500,
-	FruitScanInterval = 1.5,
-	DistanceUpdateInterval = 0.15,
+	FruitScanInterval = 3.0, -- редкий фоновый скан, основной триггер — события
+	DistanceUpdateInterval = 0.25, -- лёгкое обновление дистанции без микролагов
 	FruitESP = true,
 	AutoCollectFruit = true,
 }
@@ -22,10 +22,13 @@ local State = {
 	SelectedFruit = nil,
 	FlyingToFruit = false,
 	CurrentTween = nil,
+	LastTweenTarget = nil,
 	NoclipConn = nil,
-	ActiveFruits = {},
+	CachedCollidableParts = {},
+	ActiveFruits = {}, -- [name] = { instance = Instance, part = BasePart, lastDist = number }
 	SortedFruitNames = {},
 	LastScanTime = 0,
+	PendingRescanAt = nil,
 	LastDistTime = 0,
 	FruitESPGuis = {},
 }
@@ -37,6 +40,29 @@ local function getCharacterParts()
 	local hrp = char:FindFirstChild("HumanoidRootPart")
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	return char, hrp, hum
+end
+
+local function rebuildCollidableCache(char)
+	table.clear(State.CachedCollidableParts)
+	if not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") then
+			table.insert(State.CachedCollidableParts, part)
+		end
+	end
+end
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+	rebuildCollidableCache(char)
+	char.DescendantAdded:Connect(function(desc)
+		if desc:IsA("BasePart") then
+			table.insert(State.CachedCollidableParts, desc)
+		end
+	end)
+end)
+
+if LocalPlayer.Character then
+	rebuildCollidableCache(LocalPlayer.Character)
 end
 
 local function normalizeName(name)
@@ -52,8 +78,8 @@ local function getTargetPart(obj)
 	end
 	if obj:IsA("Model") then
 		if obj.PrimaryPart then return obj.PrimaryPart end
-		for _, d in ipairs(obj:GetDescendants()) do
-			if d:IsA("BasePart") then return d end
+		for _, child in ipairs(obj:GetChildren()) do
+			if child:IsA("BasePart") then return child end
 		end
 	elseif obj:IsA("BasePart") then
 		return obj
@@ -71,26 +97,30 @@ local function isExcludedName(name)
 		or lower:find("remover", 1, true)
 end
 
-local function isFruitInstance(obj)
-	if not obj or not obj.Parent then return false end
-	if isExcludedName(obj.Name) then return false end
-
+local function isInsidePlayer(obj)
 	local ancestor = obj.Parent
-	while ancestor do
+	while ancestor and ancestor ~= Workspace do
 		if ancestor:IsA("Backpack") or (ancestor:IsA("Model") and Players:GetPlayerFromCharacter(ancestor)) then
-			return false
+			return true
 		end
 		ancestor = ancestor.Parent
 	end
+	return false
+end
+
+local function isFruitInstance(obj)
+	if not obj or not obj.Parent then return false end
+	if isExcludedName(obj.Name) then return false end
+	if isInsidePlayer(obj) then return false end
 
 	if obj:IsA("Tool") then
-		local hasFruitMarker = obj.Name:find("Fruit")
+		local hasMarker = obj.Name:find("Fruit", 1, true) ~= nil
 			or obj:FindFirstChild("EatRemote") ~= nil
 			or obj:FindFirstChild("Fruit") ~= nil
-		return hasFruitMarker and getTargetPart(obj) ~= nil
+		return hasMarker and getTargetPart(obj) ~= nil
 	end
 
-	if obj:IsA("Model") and obj.Name:find("Fruit") then
+	if obj:IsA("Model") and obj.Name:find("Fruit", 1, true) then
 		return getTargetPart(obj) ~= nil
 	end
 
@@ -104,11 +134,14 @@ local function setNoclip(enabled)
 	end
 	if enabled then
 		State.NoclipConn = RunService.Stepped:Connect(function()
-			local char = LocalPlayer.Character
-			if not char then return end
-			for _, part in ipairs(char:GetDescendants()) do
-				if part:IsA("BasePart") and part.CanCollide then
-					part.CanCollide = false
+			for i = #State.CachedCollidableParts, 1, -1 do
+				local part = State.CachedCollidableParts[i]
+				if part and part.Parent then
+					if part.CanCollide then
+						part.CanCollide = false
+					end
+				else
+					table.remove(State.CachedCollidableParts, i)
 				end
 			end
 		end)
@@ -117,6 +150,7 @@ end
 
 local function stopFlight()
 	State.FlyingToFruit = false
+	State.LastTweenTarget = nil
 	if State.CurrentTween then
 		pcall(function() State.CurrentTween:Cancel() end)
 		State.CurrentTween = nil
@@ -124,9 +158,15 @@ local function stopFlight()
 	setNoclip(false)
 end
 
-local function flyToPosition(targetPos, onDone)
+local function flyToPosition(targetPos, forceRestart, onDone)
 	local _, hrp, hum = getCharacterParts()
 	if not hrp or not hum or hum.Health <= 0 then return end
+
+	if not forceRestart and State.CurrentTween and State.LastTweenTarget then
+		if (targetPos - State.LastTweenTarget).Magnitude < 4 then
+			return
+		end
+	end
 
 	if State.CurrentTween then
 		pcall(function() State.CurrentTween:Cancel() end)
@@ -134,13 +174,16 @@ local function flyToPosition(targetPos, onDone)
 	end
 
 	setNoclip(true)
-	local dist = (targetPos - hrp.Position).Magnitude
+	local goalPos = targetPos + Vector3.new(0, 3, 0)
+	State.LastTweenTarget = targetPos
+
+	local dist = (goalPos - hrp.Position).Magnitude
 	local duration = math.max(dist / math.max(Config.TweenSpeed, 50), 0.12)
 
 	local tween = TweenService:Create(
 		hrp,
 		TweenInfo.new(duration, Enum.EasingStyle.Linear),
-		{ CFrame = CFrame.new(targetPos + Vector3.new(0, 3, 0)) }
+		{ CFrame = CFrame.new(goalPos) }
 	)
 	State.CurrentTween = tween
 	tween.Completed:Connect(function(playbackState)
@@ -156,19 +199,20 @@ end
 
 local function safeInteract(obj)
 	if not obj then return end
-	local prompt = obj:FindFirstChildOfClass("ProximityPrompt") or obj:FindFirstChildWhichIsA("ProximityPrompt", true)
+	local prompt = obj:FindFirstChildOfClass("ProximityPrompt")
 	if prompt then
 		pcall(function()
 			if fireproximityprompt then
 				fireproximityprompt(prompt)
 			else
 				prompt:InputHoldBegin()
-				task.wait(0.15)
-				prompt:InputHoldEnd()
+				task.delay(0.15, function()
+					pcall(function() prompt:InputHoldEnd() end)
+				end)
 			end
 		end)
 	end
-	local click = obj:FindFirstChildOfClass("ClickDetector") or obj:FindFirstChildWhichIsA("ClickDetector", true)
+	local click = obj:FindFirstChildOfClass("ClickDetector")
 	if click then
 		pcall(function()
 			if fireclickdetector then
@@ -178,7 +222,47 @@ local function safeInteract(obj)
 	end
 end
 
--- ==================== ОПТИМИЗИРОВАННОЕ СКАНИРОВАНИЕ ФРУКТОВ ====================
+-- ==================== ЛЁГКОЕ СКАНИРОВАНИЕ ФРУКТОВ ====================
+local function collectFromContainer(container, nextMap, hrpPos)
+	if not container then return end
+	for _, child in ipairs(container:GetChildren()) do
+		if isFruitInstance(child) then
+			local part = getTargetPart(child)
+			local name = normalizeName(child.Name)
+			if part and name ~= "" then
+				local dist = hrpPos and (part.Position - hrpPos).Magnitude or 0
+				if not nextMap[name] or dist < nextMap[name].lastDist then
+					nextMap[name] = {
+						instance = child,
+						part = part,
+						lastDist = dist,
+					}
+				end
+			end
+		elseif child:IsA("Folder") or child:IsA("Model") then
+			local lower = string.lower(child.Name)
+			if lower:find("fruit", 1, true) or lower:find("drop", 1, true) or lower:find("spawn", 1, true) then
+				for _, sub in ipairs(child:GetChildren()) do
+					if isFruitInstance(sub) then
+						local part = getTargetPart(sub)
+						local name = normalizeName(sub.Name)
+						if part and name ~= "" then
+							local dist = hrpPos and (part.Position - hrpPos).Magnitude or 0
+							if not nextMap[name] or dist < nextMap[name].lastDist then
+								nextMap[name] = {
+									instance = sub,
+									part = part,
+									lastDist = dist,
+								}
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
 local function scanFruitsNow()
 	local _, hrp = getCharacterParts()
 	local hrpPos = hrp and hrp.Position or nil
@@ -186,22 +270,7 @@ local function scanFruitsNow()
 	local nextMap = {}
 	local nextNames = {}
 
-	for _, obj in ipairs(Workspace:GetDescendants()) do
-		if isFruitInstance(obj) then
-			local part = getTargetPart(obj)
-			local name = normalizeName(obj.Name)
-			if part and name ~= "" then
-				local dist = hrpPos and (part.Position - hrpPos).Magnitude or 0
-				if not nextMap[name] or dist < nextMap[name].lastDist then
-					nextMap[name] = {
-						instance = obj,
-						part = part,
-						lastDist = dist,
-					}
-				end
-			end
-		end
-	end
+	collectFromContainer(Workspace, nextMap, hrpPos)
 
 	for name in pairs(nextMap) do
 		table.insert(nextNames, name)
@@ -211,6 +280,7 @@ local function scanFruitsNow()
 	State.ActiveFruits = nextMap
 	State.SortedFruitNames = nextNames
 	State.LastScanTime = os.clock()
+	State.PendingRescanAt = nil
 
 	if State.SelectedFruit and not State.ActiveFruits[State.SelectedFruit] then
 		State.SelectedFruit = nil
@@ -222,19 +292,22 @@ local function scanFruitsNow()
 	return nextMap, nextNames
 end
 
-Workspace.DescendantAdded:Connect(function(desc)
-	if isFruitInstance(desc) then
-		task.delay(0.1, function()
-			if desc and desc.Parent then
-				scanFruitsNow()
-			end
-		end)
+local function scheduleRescan(delaySec)
+	local targetTime = os.clock() + (delaySec or 0.35)
+	if not State.PendingRescanAt or targetTime < State.PendingRescanAt then
+		State.PendingRescanAt = targetTime
+	end
+end
+
+Workspace.ChildAdded:Connect(function(child)
+	if child and child.Name and (child.Name:find("Fruit", 1, true) or child:IsA("Folder")) then
+		scheduleRescan(0.25)
 	end
 end)
 
-Workspace.DescendantRemoving:Connect(function(desc)
-	if desc and desc.Name and desc.Name:find("Fruit") then
-		task.delay(0.1, scanFruitsNow)
+Workspace.ChildRemoved:Connect(function(child)
+	if child and child.Name and child.Name:find("Fruit", 1, true) then
+		scheduleRescan(0.25)
 	end
 end)
 
@@ -246,7 +319,7 @@ local function clearFruitESP()
 	end
 end
 
-local function createFruitBillboard(adornee, text)
+local function createFruitBillboard(adornee, text, pGui)
 	if not adornee then return nil end
 	local bg = Instance.new("BillboardGui")
 	bg.Adornee = adornee
@@ -263,38 +336,40 @@ local function createFruitBillboard(adornee, text)
 	lbl.TextStrokeTransparency = 0.25
 	lbl.Font = Enum.Font.GothamBold
 	lbl.TextSize = 12
-	bg.Parent = LocalPlayer:WaitForChild("PlayerGui")
+	bg.Parent = pGui
 	lbl.Parent = bg
 	return bg
 end
 
-local function syncFruitESP()
+local function syncFruitESP(pGui)
 	if not Config.FruitESP then
 		clearFruitESP()
 		return
 	end
 
-	local validKeys = {}
-	for name, info in pairs(State.ActiveFruits) do
-		if info.part and info.part.Parent then
-			validKeys[name] = true
-			local txt = string.format("%s [%.0fm]", name, info.lastDist)
-			local existing = State.FruitESPGuis[name]
-			if not existing or not existing.Parent then
-				existing = createFruitBillboard(info.part, txt)
-				State.FruitESPGuis[name] = existing
-			else
-				existing.Adornee = info.part
-				local lbl = existing:FindFirstChild("Label")
-				if lbl then lbl.Text = txt end
-			end
+	for name, gui in pairs(State.FruitESPGuis) do
+		local info = State.ActiveFruits[name]
+		if not info or not info.part or not info.part.Parent then
+			pcall(function() gui:Destroy() end)
+			State.FruitESPGuis[name] = nil
 		end
 	end
 
-	for name, gui in pairs(State.FruitESPGuis) do
-		if not validKeys[name] then
-			pcall(function() gui:Destroy() end)
-			State.FruitESPGuis[name] = nil
+	for name, info in pairs(State.ActiveFruits) do
+		if info.part and info.part.Parent then
+			local txt = string.format("%s [%.0fm]", name, info.lastDist)
+			local existing = State.FruitESPGuis[name]
+			if not existing or not existing.Parent then
+				State.FruitESPGuis[name] = createFruitBillboard(info.part, txt, pGui)
+			else
+				if existing.Adornee ~= info.part then
+					existing.Adornee = info.part
+				end
+				local lbl = existing:FindFirstChild("Label")
+				if lbl and lbl.Text ~= txt then
+					lbl.Text = txt
+				end
+			end
 		end
 	end
 end
@@ -324,7 +399,7 @@ local function createFruitOnlyUI()
 	title.Size = UDim2.new(1, -16, 0, 26)
 	title.Position = UDim2.new(0, 8, 0, 6)
 	title.BackgroundTransparency = 1
-	title.Text = "Fruits Only | Авто-скан и полёт"
+	title.Text = "Fruits Only | Без микролагов"
 	title.TextColor3 = Color3.fromRGB(255, 220, 90)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 14
@@ -353,7 +428,6 @@ local function createFruitOnlyUI()
 	distLabel.TextXAlignment = Enum.TextXAlignment.Left
 	distLabel.Parent = main
 
-	-- Блок ползунка скорости полёта
 	local sliderBox = Instance.new("Frame")
 	sliderBox.Size = UDim2.new(1, -16, 0, 42)
 	sliderBox.Position = UDim2.new(0, 8, 0, 72)
@@ -400,13 +474,17 @@ local function createFruitOnlyUI()
 	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
 
 	local draggingSlider = false
+	local lastAppliedSpeed = Config.TweenSpeed
 
 	local function updateSpeedFromX(inputX)
 		local absPos = track.AbsolutePosition.X
 		local absSize = math.max(track.AbsoluteSize.X, 1)
 		local ratio = math.clamp((inputX - absPos) / absSize, 0, 1)
 		local newSpeed = math.floor(Config.MinSpeed + ratio * (Config.MaxSpeed - Config.MinSpeed) + 0.5)
+		if newSpeed == lastAppliedSpeed then return end
+		lastAppliedSpeed = newSpeed
 		Config.TweenSpeed = newSpeed
+
 		local snappedRatio = (newSpeed - Config.MinSpeed) / (Config.MaxSpeed - Config.MinSpeed)
 		fill.Size = UDim2.new(snappedRatio, 0, 1, 0)
 		knob.Position = UDim2.new(snappedRatio, -8, 0.5, -8)
@@ -453,7 +531,7 @@ local function createFruitOnlyUI()
 	espBtn.MouseButton1Click:Connect(function()
 		Config.FruitESP = not Config.FruitESP
 		refreshEspBtn()
-		syncFruitESP()
+		syncFruitESP(pGui)
 	end)
 
 	local flyBtn = Instance.new("TextButton")
@@ -578,7 +656,7 @@ local function createFruitOnlyUI()
 				return
 			end
 
-			flyToPosition(entry.part.Position, stepToFruit)
+			flyToPosition(entry.part.Position, false, stepToFruit)
 		end
 
 		stepToFruit()
@@ -587,7 +665,10 @@ local function createFruitOnlyUI()
 	RunService.Heartbeat:Connect(function()
 		local now = os.clock()
 
-		if now - State.LastScanTime >= Config.FruitScanInterval then
+		if State.PendingRescanAt and now >= State.PendingRescanAt then
+			scanFruitsNow()
+			refreshFruitButtons()
+		elseif now - State.LastScanTime >= Config.FruitScanInterval then
 			scanFruitsNow()
 			refreshFruitButtons()
 		end
@@ -598,10 +679,11 @@ local function createFruitOnlyUI()
 			if hrp then
 				for name, info in pairs(State.ActiveFruits) do
 					if info.part and info.part.Parent then
-						info.lastDist = (info.part.Position - hrp.Position).Magnitude
+						local dist = (info.part.Position - hrp.Position).Magnitude
+						info.lastDist = dist
 						local btn = fruitButtons[name]
 						if btn and btn.Parent then
-							btn.Text = string.format("%s (%.0fm)", name, info.lastDist)
+							btn.Text = string.format("%s (%.0fm)", name, dist)
 						end
 					end
 				end
@@ -614,7 +696,7 @@ local function createFruitOnlyUI()
 				end
 			end
 
-			syncFruitESP()
+			syncFruitESP(pGui)
 		end
 	end)
 
