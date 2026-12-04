@@ -237,10 +237,6 @@ local function isExcludedName(name)
 		or lower:find("remover", 1, true)
 		or lower:find("blossom", 1, true)
 		or lower:find("tree", 1, true)
-		or lower:find("boat", 1, true)
-		or lower:find("ship", 1, true)
-		or lower:find("island", 1, true)
-		or lower:find("map", 1, true)
 end
 
 local function isInsidePlayer(obj)
@@ -254,35 +250,10 @@ local function isInsidePlayer(obj)
 	return false
 end
 
-local function looksLikeNonFruitTool(nameLower, tipLower)
-	local combined = nameLower .. " " .. tipLower
-	return combined:find("sword", 1, true)
-		or combined:find("katana", 1, true)
-		or combined:find("blade", 1, true)
-		or combined:find("trident", 1, true)
-		or combined:find("scythe", 1, true)
-		or combined:find("anchor", 1, true)
-		or combined:find("gun", 1, true)
-		or combined:find("rifle", 1, true)
-		or combined:find("pistol", 1, true)
-		or combined:find("bow", 1, true)
-		or combined:find("combat", 1, true)
-		or combined:find("step", 1, true)
-		or combined:find("claw", 1, true)
-		or combined:find("karate", 1, true)
-		or combined:find("key", 1, true)
-		or combined:find("cup", 1, true)
-		or combined:find("mug", 1, true)
-		or combined:find("lantern", 1, true)
-end
-
 local function isFruitInstance(obj)
 	if not obj or not obj.Parent then return false end
 	if isExcludedName(obj.Name) then return false end
 	if isInsidePlayer(obj) then return false end
-
-	local targetPart = getTargetPart(obj)
-	if not targetPart then return false end
 
 	if obj:IsA("Tool") then
 		local lower = string.lower(obj.Name)
@@ -292,27 +263,13 @@ local function isFruitInstance(obj)
 			or obj:FindFirstChild("EatRemote", true) ~= nil
 			or obj:FindFirstChild("Fruit", true) ~= nil
 			or obj:GetAttribute("OriginalName") ~= nil
-		if hasMarker then
-			return true
-		end
-		-- Любой не-оружейный Tool в мире (на случай если в игре спавнится плод без слова Fruit)
-		if not looksLikeNonFruitTool(lower, tipLower) then
-			return true
-		end
-		return false
+		return hasMarker and getTargetPart(obj) ~= nil
 	end
 
 	if obj:IsA("Model") then
 		local lower = string.lower(obj.Name)
-		if lower:find("fruit", 1, true) or obj:GetAttribute("OriginalName") ~= nil or obj:FindFirstChild("EatRemote", true) ~= nil then
-			return true
-		end
-		-- Небольшая модель в мире без Humanoid (не игрок и не NPC)
-		if obj:FindFirstChildOfClass("Humanoid") == nil then
-			local parentLower = obj.Parent and string.lower(obj.Parent.Name) or ""
-			if parentLower:find("fruit", 1, true) or parentLower:find("drop", 1, true) or parentLower:find("spawn", 1, true) then
-				return true
-			end
+		if lower:find("fruit", 1, true) or obj:GetAttribute("OriginalName") ~= nil then
+			return getTargetPart(obj) ~= nil
 		end
 	end
 
@@ -797,44 +754,25 @@ local function createFruitBillboard(adornee, text, isSelected, pGui)
 	local bg = Instance.new("BillboardGui")
 	bg.Name = "FruitESP_Billboard"
 	bg.Adornee = adornee
-	bg.Size = UDim2.new(0, 195, 0, 38)
-	bg.StudsOffset = Vector3.new(0, 2.8, 0)
+	bg.Size = UDim2.new(0, 190, 0, 36)
+	bg.StudsOffset = Vector3.new(0, 2.6, 0)
 	bg.AlwaysOnTop = true
 	bg.Enabled = true
 	bg.MaxDistance = 15000
 
-	local frame = Instance.new("Frame")
-	frame.Name = "Box"
-	frame.Size = UDim2.new(1, -6, 1, -6)
-	frame.Position = UDim2.new(0, 3, 0, 3)
-	frame.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
-	frame.BackgroundTransparency = 0.25
-	frame.BorderSizePixel = 0
-	frame.Parent = bg
-	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 6)
-
-	local accent = isSelected and Color3.fromRGB(80, 245, 175) or Color3.fromRGB(255, 215, 70)
-
-	local stroke = Instance.new("UIStroke")
-	stroke.Name = "Stroke"
-	stroke.Color = accent
-	stroke.Thickness = isSelected and 1.8 or 1.2
-	stroke.Transparency = 0.15
-	stroke.Parent = frame
+	local accent = isSelected and Color3.fromRGB(80, 245, 175) or Color3.fromRGB(255, 225, 80)
 
 	local lbl = Instance.new("TextLabel")
 	lbl.Name = "Label"
-	lbl.Size = UDim2.new(1, -8, 1, 0)
-	lbl.Position = UDim2.new(0, 4, 0, 0)
+	lbl.Size = UDim2.new(1, 0, 1, 0)
 	lbl.BackgroundTransparency = 1
 	lbl.Text = text
 	lbl.TextColor3 = accent
 	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-	lbl.TextStrokeTransparency = 0.15
+	lbl.TextStrokeTransparency = 0.1
 	lbl.Font = Enum.Font.GothamBold
-	lbl.TextSize = 12
-	lbl.TextTruncate = Enum.TextTruncate.AtEnd
-	lbl.Parent = frame
+	lbl.TextSize = 13
+	lbl.Parent = bg
 
 	bg.Parent = pGui
 	return bg
@@ -849,12 +787,12 @@ local function syncFruitESP(pGui)
 
 	local validIds = {}
 	for name, info in pairs(State.ActiveFruits) do
-		if info.part and info.part.Parent and info.instance and info.instance.Parent then
+		if info.part and info.part.Parent then
 			local key = info.id or name
 			validIds[key] = true
 			local isSelected = (State.SelectedFruit == name)
-			local txt = string.format("%s • %.0fm", name, info.lastDist or 0)
-			local accent = isSelected and Color3.fromRGB(80, 245, 175) or Color3.fromRGB(255, 215, 70)
+			local txt = string.format("%s [%.0fm]", name, info.lastDist or 0)
+			local accent = isSelected and Color3.fromRGB(80, 245, 175) or Color3.fromRGB(255, 225, 80)
 			local existing = State.FruitESPGuis[key]
 			if not existing or not existing.Parent then
 				State.FruitESPGuis[key] = createFruitBillboard(info.part, txt, isSelected, pGui)
@@ -863,13 +801,7 @@ local function syncFruitESP(pGui)
 				if existing.Adornee ~= info.part then
 					existing.Adornee = info.part
 				end
-				local box = existing:FindFirstChild("Box")
-				local stroke = box and box:FindFirstChild("Stroke")
-				local lbl = box and box:FindFirstChild("Label")
-				if stroke then
-					stroke.Color = accent
-					stroke.Thickness = isSelected and 1.8 or 1.2
-				end
+				local lbl = existing:FindFirstChild("Label")
 				if lbl then
 					lbl.TextColor3 = accent
 					if lbl.Text ~= txt then
@@ -1389,7 +1321,7 @@ local function createTabbedUI()
 		table.clear(fruitButtons)
 
 		if #State.SortedFruitNames == 0 then
-			statusLabel.Text = Config.AutoNearestFruit and "Фруктов нет (0) — жду спавн..." or "Фруктов на карте нет (0)"
+			statusLabel.Text = Config.AutoNearestFruit and "Фруктов нет — жду спавн..." or "Фруктов на карте нет"
 			scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 			return
 		end
