@@ -11,8 +11,8 @@ local Config = {
 	TweenSpeed = 260,
 	MinSpeed = 50,
 	MaxSpeed = 500,
-	FruitScanInterval = 3.0, -- редкий фоновый скан, основной триггер — события
-	DistanceUpdateInterval = 0.25, -- лёгкое обновление дистанции без микролагов
+	FruitScanInterval = 3.0,
+	DistanceUpdateInterval = 0.25,
 	FruitESP = true,
 	AutoCollectFruit = true,
 }
@@ -25,7 +25,7 @@ local State = {
 	LastTweenTarget = nil,
 	NoclipConn = nil,
 	CachedCollidableParts = {},
-	ActiveFruits = {}, -- [name] = { instance = Instance, part = BasePart, lastDist = number }
+	ActiveFruits = {}, -- [canonicalName] = { instance = Instance, part = BasePart, lastDist = number }
 	SortedFruitNames = {},
 	LastScanTime = 0,
 	PendingRescanAt = nil,
@@ -65,9 +65,14 @@ if LocalPlayer.Character then
 	rebuildCollidableCache(LocalPlayer.Character)
 end
 
-local function normalizeName(name)
-	if typeof(name) ~= "string" then return "" end
-	return name:gsub("^%s+", ""):gsub("%s+$", "")
+-- Приводим "Blade Fruit", "Blade-Fruit", "Blade [Fruit]" и "Blade" к единому имени "Blade"
+local function canonicalFruitName(rawName)
+	if typeof(rawName) ~= "string" then return "" end
+	local s = rawName:gsub("^%s+", ""):gsub("%s+$", "")
+	s = s:gsub("%s*%[?%-?%s*[Ff][Rr][Uu][Ii][Tt]%s*%]?%s*$", "")
+	s = s:gsub("^%s*[Ff][Rr][Uu][Ii][Tt]%s*[%-:]?%s*", "")
+	s = s:gsub("^%s+", ""):gsub("%s+$", "")
+	return s
 end
 
 local function getTargetPart(obj)
@@ -222,41 +227,33 @@ local function safeInteract(obj)
 	end
 end
 
--- ==================== ЛЁГКОЕ СКАНИРОВАНИЕ ФРУКТОВ ====================
+-- ==================== СКАНИРОВАНИЕ ФРУКТОВ БЕЗ ДУБЛЕЙ ====================
+local function registerFruit(obj, nextMap, hrpPos)
+	if not isFruitInstance(obj) then return end
+	local part = getTargetPart(obj)
+	local cleanName = canonicalFruitName(obj.Name)
+	if not part or cleanName == "" then return end
+
+	local dist = hrpPos and (part.Position - hrpPos).Magnitude or 0
+	local existing = nextMap[cleanName]
+	if not existing or dist < existing.lastDist then
+		nextMap[cleanName] = {
+			instance = obj,
+			part = part,
+			lastDist = dist,
+		}
+	end
+end
+
 local function collectFromContainer(container, nextMap, hrpPos)
 	if not container then return end
 	for _, child in ipairs(container:GetChildren()) do
-		if isFruitInstance(child) then
-			local part = getTargetPart(child)
-			local name = normalizeName(child.Name)
-			if part and name ~= "" then
-				local dist = hrpPos and (part.Position - hrpPos).Magnitude or 0
-				if not nextMap[name] or dist < nextMap[name].lastDist then
-					nextMap[name] = {
-						instance = child,
-						part = part,
-						lastDist = dist,
-					}
-				end
-			end
-		elseif child:IsA("Folder") or child:IsA("Model") then
+		registerFruit(child, nextMap, hrpPos)
+		if child:IsA("Folder") or child:IsA("Model") then
 			local lower = string.lower(child.Name)
 			if lower:find("fruit", 1, true) or lower:find("drop", 1, true) or lower:find("spawn", 1, true) then
 				for _, sub in ipairs(child:GetChildren()) do
-					if isFruitInstance(sub) then
-						local part = getTargetPart(sub)
-						local name = normalizeName(sub.Name)
-						if part and name ~= "" then
-							local dist = hrpPos and (part.Position - hrpPos).Magnitude or 0
-							if not nextMap[name] or dist < nextMap[name].lastDist then
-								nextMap[name] = {
-									instance = sub,
-									part = part,
-									lastDist = dist,
-								}
-							end
-						end
-					end
+					registerFruit(sub, nextMap, hrpPos)
 				end
 			end
 		end
@@ -399,7 +396,7 @@ local function createFruitOnlyUI()
 	title.Size = UDim2.new(1, -16, 0, 26)
 	title.Position = UDim2.new(0, 8, 0, 6)
 	title.BackgroundTransparency = 1
-	title.Text = "Fruits Only | Без микролагов"
+	title.Text = "Fruits Only | Без дублей и лагов"
 	title.TextColor3 = Color3.fromRGB(255, 220, 90)
 	title.Font = Enum.Font.GothamBold
 	title.TextSize = 14
