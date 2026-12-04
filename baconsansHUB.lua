@@ -277,7 +277,7 @@ local function getTargetPart(obj)
 	if obj:IsA("Model") and obj.PrimaryPart and obj.PrimaryPart:IsA("BasePart") then
 		return obj.PrimaryPart
 	end
-	for _, child in ipairs(obj:GetDescendants()) do
+	for _, child in ipairs(obj:GetChildren()) do
 		if child:IsA("BasePart") then
 			return child
 		end
@@ -285,9 +285,20 @@ local function getTargetPart(obj)
 	return nil
 end
 
-local function isExcludedName(name)
+local LOCATION_BLACKLIST = {
+	"dressrosa", "ghostship", "ghost ship", "colosseum", "cafe", "kingdom",
+	"green zone", "factory", "graveyard", "snow mountain", "hot and cold",
+	"cursed ship", "ice castle", "forgotten island", "dark arena",
+	"port town", "hydra", "great tree", "floating turtle", "turtle",
+	"mansion", "castle", "haunted", "treats", "tiki", "starter",
+	"jungle", "pirate", "desert", "frozen", "marine", "skylands",
+	"prison", "magma", "underwater", "fountain", "swan", "sea",
+}
+
+local function isLocationOrMapName(name)
 	local lower = string.lower(tostring(name or ""))
-	return lower:find("dealer", 1, true)
+	if lower == "" then return true end
+	if lower:find("dealer", 1, true)
 		or lower:find("gacha", 1, true)
 		or lower:find("shop", 1, true)
 		or lower:find("npc", 1, true)
@@ -297,12 +308,30 @@ local function isExcludedName(name)
 		or lower:find("tree", 1, true)
 		or lower:find("island", 1, true)
 		or lower:find("map", 1, true)
+		or lower:find("location", 1, true)
+		or lower:find("raid", 1, true)
+		or lower:find("core", 1, true)
+	then
+		return true
+	end
+
+	for _, locWord in ipairs(LOCATION_BLACKLIST) do
+		if lower == locWord or lower:find(locWord, 1, true) then
+			return true
+		end
+	end
+
+	return false
 end
 
-local function isInsidePlayer(obj)
+local function isInsideMapOrPlayer(obj)
 	local ancestor = obj.Parent
 	while ancestor and ancestor ~= Workspace do
-		if ancestor:IsA("Backpack") or (ancestor:IsA("Model") and Players:GetPlayerFromCharacter(ancestor)) then
+		if ancestor.Name == "Map"
+			or ancestor.Name == "_WorldOrigin"
+			or ancestor:IsA("Backpack")
+			or (ancestor:IsA("Model") and Players:GetPlayerFromCharacter(ancestor))
+		then
 			return true
 		end
 		ancestor = ancestor.Parent
@@ -312,8 +341,8 @@ end
 
 local function isFruitInstance(obj)
 	if not obj or not obj.Parent then return false end
-	if isExcludedName(obj.Name) then return false end
-	if isInsidePlayer(obj) then return false end
+	if isLocationOrMapName(obj.Name) then return false end
+	if isInsideMapOrPlayer(obj) then return false end
 	if obj:FindFirstChildOfClass("Humanoid") then return false end
 	if obj:IsA("Model") and Players:GetPlayerFromCharacter(obj) then return false end
 
@@ -333,7 +362,6 @@ local function isFruitInstance(obj)
 		local hasMarker = lower:find("fruit", 1, true) ~= nil
 			or obj:GetAttribute("OriginalName") ~= nil
 			or obj:FindFirstChild("EatRemote", true) ~= nil
-			or obj:FindFirstChild("Handle", true) ~= nil
 		return hasMarker and getTargetPart(obj) ~= nil
 	end
 
@@ -727,7 +755,7 @@ local function registerFruit(obj, nextMap, hrpPos)
 	if not isFruitInstance(obj) then return end
 	local part = getTargetPart(obj)
 	local cleanName = getFruitDisplayName(obj)
-	if not part or cleanName == "" then return end
+	if not part or cleanName == "" or isLocationOrMapName(cleanName) then return end
 
 	local dist = hrpPos and (part.Position - hrpPos).Magnitude or 0
 	local existing = nextMap[cleanName]
@@ -742,7 +770,7 @@ local function registerFruit(obj, nextMap, hrpPos)
 end
 
 local function collectFromContainer(container, nextMap, hrpPos, depth)
-	if not container or depth > 3 then return end
+	if not container or depth > 2 then return end
 	for _, child in ipairs(container:GetChildren()) do
 		registerFruit(child, nextMap, hrpPos)
 		if child:IsA("Folder") or child:IsA("Model") then
@@ -750,8 +778,7 @@ local function collectFromContainer(container, nextMap, hrpPos, depth)
 			if lower:find("fruit", 1, true)
 				or lower:find("drop", 1, true)
 				or lower:find("spawn", 1, true)
-				or lower:find("effect", 1, true)
-				or lower == "map" then
+			then
 				collectFromContainer(child, nextMap, hrpPos, depth + 1)
 			end
 		end
@@ -808,7 +835,7 @@ local function scheduleRescan(delaySec)
 end
 
 Workspace.DescendantAdded:Connect(function(desc)
-	if desc and (desc:IsA("Tool") or desc:IsA("Model") or desc:IsA("BasePart")) then
+	if desc and not isInsideMapOrPlayer(desc) and (desc:IsA("Tool") or desc:IsA("Model") or desc:IsA("BasePart")) then
 		local lower = string.lower(desc.Name)
 		if lower:find("fruit", 1, true) or desc:GetAttribute("OriginalName") ~= nil or desc.Name == "Handle" then
 			scheduleRescan(0.08)
@@ -987,7 +1014,7 @@ local function syncFruitESP(pGui)
 			info.part = part
 		end
 
-		if part and part.Parent then
+		if part and part.Parent and not isInsideMapOrPlayer(part) then
 			local key = info.id or name
 			validIds[key] = true
 			local meters = anchor and formatMeters((anchor - part.Position).Magnitude) or formatMeters(info.lastDist or 0)
@@ -1345,7 +1372,6 @@ local function createTabbedUI()
 		main.Position = UDim2.new(0, x, 0, y)
 	end
 
-	-- Кастомное перетаскивание с удержанием внутри экрана
 	local draggingWindow = false
 	local dragOffset = Vector2.zero
 	local minimized = false
