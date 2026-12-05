@@ -7,6 +7,7 @@ local HttpService = game:GetService("HttpService")
 local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
+local safeCloneRef = (typeof(cloneref) == "function") and cloneref or function(obj) return obj end
 
 -- ==================== НАСТРОЙКИ ====================
 local Config = {
@@ -18,10 +19,10 @@ local Config = {
 	StoreInterval = 2.5,
 	DistanceUpdateInterval = 0.25,
 	StockRefreshInterval = 60,
-	AttackDelay = 0.03,
-	MinAttackDelay = 0.01,
+	AttackDelay = 0.05,
+	MinAttackDelay = 0.02,
 	MaxAttackDelay = 0.50,
-	AttackRange = 45,
+	AttackRange = 55,
 	MinAttackRange = 10,
 	MaxAttackRange = 90,
 	NoCameraShake = true,
@@ -93,8 +94,8 @@ local function loadConfig()
 	end
 
 	Config.TweenSpeed = math.clamp(tonumber(Config.TweenSpeed) or 280, Config.MinSpeed, Config.MaxSpeed)
-	Config.AttackDelay = math.clamp(tonumber(Config.AttackDelay) or 0.03, Config.MinAttackDelay, Config.MaxAttackDelay)
-	Config.AttackRange = math.clamp(tonumber(Config.AttackRange) or 45, Config.MinAttackRange, Config.MaxAttackRange)
+	Config.AttackDelay = math.clamp(tonumber(Config.AttackDelay) or 0.05, Config.MinAttackDelay, Config.MaxAttackDelay)
+	Config.AttackRange = math.clamp(tonumber(Config.AttackRange) or 55, Config.MinAttackRange, Config.MaxAttackRange)
 	if Config.FactoryWeaponType ~= "Melee" and Config.FactoryWeaponType ~= "Fruit" and Config.FactoryWeaponType ~= "Sword" then
 		Config.FactoryWeaponType = "Melee"
 	end
@@ -140,6 +141,16 @@ local State = {
 	IsStoringFruits = false,
 	IsRefreshingStock = false,
 	IsAttacking = false,
+	-- Кэш сетевых объектов для нового FastAttack
+	NetCache = {
+		regAttack = nil,
+		regHit = nil,
+		hiddenRemote = nil,
+		seedRemote = nil,
+		lastResolveTime = 0,
+		cachedSeed = nil,
+		lastSeedTime = 0,
+	},
 }
 
 local FACTORY_FALLBACK_POS = Vector3.new(425, 210, -430)
@@ -534,12 +545,6 @@ local SEA_DATA = {
 	},
 }
 
-for _, isl in ipairs(SEA_DATA.Sea2.islands) do
-	if typeof(isl.pos) == "string" and typeof(isl.name) == "Vector3" then
-		isl.name, isl.pos = isl.pos, isl.name
-	end
-end
-
 local function detectCurrentSea()
 	local placeId = game.PlaceId
 	if placeId == 2753915549 then
@@ -773,6 +778,11 @@ local function isFightingStyleTool(tool)
 		return false
 	end
 
+	local attrType = tostring(tool:GetAttribute("WeaponType") or "")
+	if attrType == "Melee" then
+		return true
+	end
+
 	local nameLower = string.lower(tool.Name)
 	local tipLower = string.lower(tostring(tool.ToolTip or ""))
 
@@ -864,6 +874,12 @@ end
 
 local function classifyTool(tool)
 	if not tool or not tool:IsA("Tool") then return "Other" end
+	local attrType = tostring(tool:GetAttribute("WeaponType") or "")
+	if attrType == "Melee" or attrType == "Sword" or attrType == "Blox Fruit" or attrType == "Fruit" then
+		if attrType == "Blox Fruit" then return "Fruit" end
+		return attrType
+	end
+
 	if isFightingStyleTool(tool) then
 		return "Melee"
 	end
@@ -1329,7 +1345,7 @@ local function syncDealerESP(pGui)
 	end
 end
 
--- ==================== КАМЕРА, ФАБРИКА И FAST ATTACK ====================
+-- ==================== КАМЕРА, ФАБРИКА И НОВЫЙ FAST ATTACK ====================
 local function stopCameraShake()
 	if not Config.NoCameraShake then return end
 	local now = os.clock()
@@ -1348,14 +1364,92 @@ local function stopCameraShake()
 	end
 end
 
-local function findNetRemotes()
-	local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
+local function resolveNetRemotes()
+	local nc = State.NetCache
+	local now = os.clock()
+	if nc.regAttack and nc.regAttack.Parent and nc.regHit and nc.regHit.Parent and (now - nc.lastResolveTime) < 5 then
+		return nc
+	end
+	nc.lastResolveTime = now
+
+	local modulesFolder = ReplicatedStorage:FindFirstChild("Modules")
+	local netFolder = (modulesFolder and modulesFolder:FindFirstChild("Net"))
 		or ReplicatedStorage:FindFirstChild("Net")
-	local regAttack = remotesFolder and remotesFolder:FindFirstChild("RE/RegisterAttack", true)
-		or ReplicatedStorage:FindFirstChild("RE/RegisterAttack", true)
-	local regHit = remotesFolder and remotesFolder:FindFirstChild("RE/RegisterHit", true)
-		or ReplicatedStorage:FindFirstChild("RE/RegisterHit", true)
-	return regAttack, regHit
+		or ReplicatedStorage:FindFirstChild("Remotes")
+
+	if netFolder then
+		nc.regAttack = netFolder:FindFirstChild("RE/RegisterAttack", true)
+		nc.regHit = netFolder:FindFirstChild("RE/RegisterHit", true)
+		nc.seedRemote = netFolder:FindFirstChild("seed", true)
+
+		-- Ищем скрытый RemoteEvent (u1599 из декомпилятора), у которого имя не начинается на RE/ или RF/
+		for _, child in ipairs(netFolder:GetChildren()) do
+			if child:IsA("RemoteEvent") and child ~= nc.regAttack and child ~= nc.regHit then
+				local n = child.Name
+				if not n:find("RE/", 1, true) and not n:find("RF/", 1, true) then
+					nc.hiddenRemote = child
+					break
+				end
+			end
+		end
+	end
+
+	if not nc.regAttack then
+		nc.regAttack = ReplicatedStorage:FindFirstChild("RE/RegisterAttack", true)
+	end
+	if not nc.regHit then
+		nc.regHit = ReplicatedStorage:FindFirstChild("RE/RegisterHit", true)
+	end
+	if not nc.seedRemote then
+		nc.seedRemote = ReplicatedStorage:FindFirstChild("seed", true)
+	end
+
+	return nc
+end
+
+local function getNetSeed(nc)
+	if not nc.seedRemote or not nc.seedRemote:IsA("RemoteFunction") then
+		return nil
+	end
+	local now = os.clock()
+	if nc.cachedSeed ~= nil and (now - nc.lastSeedTime) < 0.9 then
+		return nc.cachedSeed
+	end
+	nc.lastSeedTime = now
+	local ok, val = safeCall(function()
+		return nc.seedRemote:InvokeServer()
+	end)
+	if ok and type(val) == "number" then
+		nc.cachedSeed = val
+	end
+	return nc.cachedSeed
+end
+
+local function getClientAttackAttribute(char)
+	local modulesFolder = ReplicatedStorage:FindFirstChild("Modules")
+	local netFolder = modulesFolder and modulesFolder:FindFirstChild("Net")
+	local sources = { char, LocalPlayer, netFolder }
+
+	for _, src in ipairs(sources) do
+		if src then
+			local attrs = src:GetAttributes()
+			for _, v in pairs(attrs) do
+				if type(v) == "number" and v > 1000 then
+					return v
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function xorEncodeRemoteName(nameStr)
+	-- Точная формула из клиентского кода: math.floor(Workspace:GetServerTimeNow() / 10 % 10) + 1
+	local srvNow = getServerNow()
+	local key = math.floor(srvNow / 10 % 10) + 1
+	return (string.gsub(nameStr, ".", function(ch)
+		return string.char(bit32.bxor(string.byte(ch), key))
+	end))
 end
 
 local function ensureBuso(char)
@@ -1386,7 +1480,8 @@ local function collectHitParts(hrp, maxRange)
 				if model:IsA("Model") and model ~= LocalPlayer.Character then
 					local mHrp = model:FindFirstChild("HumanoidRootPart")
 					local mHum = model:FindFirstChildOfClass("Humanoid")
-					local hitPart = model:FindFirstChild("UpperTorso")
+					local hitPart = model:FindFirstChild("Head")
+						or model:FindFirstChild("UpperTorso")
 						or model:FindFirstChild("Torso")
 						or mHrp
 
@@ -1431,12 +1526,33 @@ local function executeFastAttackCycle()
 		local targets = collectHitParts(hrp, Config.AttackRange)
 		if #targets == 0 then return end
 
-		local regAttack, regHit = findNetRemotes()
-		if regAttack and regHit and regAttack:IsA("RemoteEvent") and regHit:IsA("RemoteEvent") then
+		local primaryPart = targets[1][1]:FindFirstChild("Head") or targets[1][2]
+		if not primaryPart then return end
+
+		local nc = resolveNetRemotes()
+		if nc.regAttack and nc.regAttack:IsA("RemoteEvent") then
 			safeCall(function()
-				regAttack:FireServer(Config.AttackDelay)
-				regHit:FireServer(targets[1][2], targets)
+				nc.regAttack:FireServer(Config.AttackDelay)
 			end)
+		end
+
+		if nc.regHit and nc.regHit:IsA("RemoteEvent") then
+			safeCall(function()
+				nc.regHit:FireServer(primaryPart, targets, {})
+			end)
+		end
+
+		-- Поддержка нового XOR + GetServerTimeNow пакета (u1599)
+		if nc.hiddenRemote and nc.hiddenRemote:IsA("RemoteEvent") then
+			local seedVal = getNetSeed(nc)
+			local attrVal = getClientAttackAttribute(char)
+			if type(seedVal) == "number" and type(attrVal) == "number" then
+				local encodedName = xorEncodeRemoteName("RE/RegisterHit")
+				local tokenVal = bit32.bxor(attrVal + 909090, seedVal * 2)
+				safeCall(function()
+					safeCloneRef(nc.hiddenRemote):FireServer(encodedName, tokenVal, primaryPart, targets)
+				end)
+			end
 		end
 
 		safeCall(function()
@@ -1450,7 +1566,7 @@ end
 do
 	task.spawn(function()
 		while true do
-			local delaySec = math.clamp(tonumber(Config.AttackDelay) or 0.03, Config.MinAttackDelay, Config.MaxAttackDelay)
+			local delaySec = math.clamp(tonumber(Config.AttackDelay) or 0.05, Config.MinAttackDelay, Config.MaxAttackDelay)
 			task.wait(delaySec)
 			if Config.FastAttack or Config.AutoBuso or Config.AutoFactory then
 				executeFastAttackCycle()
@@ -2144,7 +2260,7 @@ local function createTabbedUI()
 	combatNote.Font = Enum.Font.Gotham
 	combatNote.TextSize = 11
 	combatNote.TextWrapped = true
-	combatNote.Text = "Стабильный режим: защита от ошибок, плавный фоновый цикл и экономия ресурсов."
+	combatNote.Text = "FastAttack обновлён под GetServerTimeNow + XOR seed-токен для Melee и Sword."
 	combatNote.Parent = combatPage
 	Instance.new("UICorner", combatNote).CornerRadius = UDim.new(0, 6)
 
