@@ -283,13 +283,54 @@ local function rebuildCollidableCache(char)
 	end
 end
 
+-- ==================== БЕЗОПАСНЫЙ ПОЛЁТ БЕЗ ЗАСТРЕВАНИЯ В СКАЛАХ ====================
+local FlightBodyVel = nil
+local FlightBodyGyro = nil
+
+local function clearFlightForces()
+	if FlightBodyVel then
+		safeCall(function() FlightBodyVel:Destroy() end)
+		FlightBodyVel = nil
+	end
+	if FlightBodyGyro then
+		safeCall(function() FlightBodyGyro:Destroy() end)
+		FlightBodyGyro = nil
+	end
+end
+
+local function ensureFlightForces(hrp)
+	if not hrp or not hrp.Parent then return end
+	if not FlightBodyVel or not FlightBodyVel.Parent then
+		local bv = Instance.new("BodyVelocity")
+		bv.Name = "FlightHoverVelocity"
+		bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+		bv.Velocity = Vector3.zero
+		bv.Parent = hrp
+		FlightBodyVel = bv
+	else
+		FlightBodyVel.Parent = hrp
+		FlightBodyVel.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+		FlightBodyVel.Velocity = Vector3.zero
+	end
+end
+
 local function setNoclip(enabled)
 	if State.NoclipConn then
 		safeCall(function() State.NoclipConn:Disconnect() end)
 		State.NoclipConn = nil
 	end
 	if enabled then
+		local _, hrp = getCharacterParts()
+		if hrp then
+			ensureFlightForces(hrp)
+		end
 		State.NoclipConn = RunService.Stepped:Connect(function()
+			local char, root, hum = getCharacterParts()
+			if not char or not root or not hum then return end
+			hum:ChangeState(Enum.HumanoidStateType.Physics)
+			if FlightBodyVel and FlightBodyVel.Parent == root then
+				FlightBodyVel.Velocity = Vector3.zero
+			end
 			for i = #State.CachedCollidableParts, 1, -1 do
 				local part = State.CachedCollidableParts[i]
 				if part and part.Parent then
@@ -301,6 +342,14 @@ local function setNoclip(enabled)
 				end
 			end
 		end)
+	else
+		clearFlightForces()
+		local _, _, hum = getCharacterParts()
+		if hum and hum.Health > 0 then
+			safeCall(function()
+				hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+			end)
+		end
 	end
 end
 
@@ -322,153 +371,38 @@ local function stopFlight()
 	setNoclip(false)
 end
 
-LocalPlayer.CharacterAdded:Connect(function(char)
-	stopFlight()
-	rebuildCollidableCache(char)
-	char.DescendantAdded:Connect(function(desc)
-		if desc:IsA("BasePart") and #State.CachedCollidableParts < 120 then
-			table.insert(State.CachedCollidableParts, desc)
-		end
-	end)
-end)
+local function getSafeAboveGroundPos(pos, minClearance)
+	local clearance = minClearance or 6
+	local rayOrigin = pos + Vector3.new(0, 60, 0)
+	local rayDir = Vector3.new(0, -140, 0)
 
-if LocalPlayer.Character then
-	rebuildCollidableCache(LocalPlayer.Character)
-end
-
-local function getTargetPart(obj)
-	if not obj or not obj.Parent then return nil end
-	if obj:IsA("BasePart") then
-		return obj
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignoreList = {}
+	if LocalPlayer.Character then
+		table.insert(ignoreList, LocalPlayer.Character)
 	end
-	local directHandle = obj:FindFirstChild("Handle")
-	if directHandle and directHandle:IsA("BasePart") then
-		return directHandle
-	end
-	local deepHandle = obj:FindFirstChild("Handle", true)
-	if deepHandle and deepHandle:IsA("BasePart") then
-		return deepHandle
-	end
-	if obj:IsA("Model") and obj.PrimaryPart and obj.PrimaryPart:IsA("BasePart") then
-		return obj.PrimaryPart
-	end
-	for _, child in ipairs(obj:GetChildren()) do
-		if child:IsA("BasePart") then
-			return child
+	for _, anchor in pairs(State.FruitESPAnchors) do
+		if anchor and anchor.Parent then
+			table.insert(ignoreList, anchor)
 		end
 	end
-	return nil
+	params.FilterDescendantsInstances = ignoreList
+
+	local hit = Workspace:Raycast(rayOrigin, rayDir, params)
+	if hit and hit.Position then
+		local safeY = math.max(pos.Y, hit.Position.Y + clearance)
+		return Vector3.new(pos.X, safeY, pos.Z)
+	end
+	return pos
 end
-
--- ==================== ПОИСК ФРУКТОВ В СТИЛЕ DEVESP ====================
-local function isDevFruit(obj)
-	if not obj or not obj.Parent then return false end
-	if obj == LocalPlayer.Character or obj:FindFirstChildOfClass("Humanoid") then return false end
-	local nameLower = string.lower(tostring(obj.Name))
-	if not nameLower:find("fruit", 1, true) then return false end
-	return true
-end
-
-local function getDevFruitPart(obj)
-	if not obj or not obj.Parent then return nil end
-	local handle = obj:FindFirstChild("Handle")
-	if handle and handle:IsA("BasePart") then
-		return handle
-	end
-	return getTargetPart(obj)
-end
-
-local function scanDevFruitsNow()
-	local _, hrp = getCharacterParts()
-	local hrpPos = hrp and hrp.Position or nil
-
-	local nextMap = {}
-	local nextKeys = {}
-
-	for _, obj in ipairs(Workspace:GetChildren()) do
-		if isDevFruit(obj) then
-			local key = tostring(obj:GetDebugId())
-			local prev = State.ActiveFruits[key]
-			local part = getDevFruitPart(obj) or (prev and prev.part and prev.part.Parent and prev.part) or nil
-			local pos = (part and part.Parent and part.Position) or State.FruitESPFallbackPos[key]
-			if pos then
-				State.FruitESPFallbackPos[key] = pos
-			end
-			local dist = (hrpPos and pos) and (pos - hrpPos).Magnitude or (prev and prev.lastDist) or 0
-
-			nextMap[key] = {
-				key = key,
-				name = obj.Name,
-				instance = obj,
-				part = part,
-				lastDist = dist,
-			}
-			table.insert(nextKeys, key)
-		end
-	end
-
-	table.sort(nextKeys, function(a, b)
-		return (nextMap[a] and nextMap[a].lastDist or 0) < (nextMap[b] and nextMap[b].lastDist or 0)
-	end)
-
-	State.ActiveFruits = nextMap
-	State.SortedFruitNames = nextKeys
-	State.LastScanTime = os.clock()
-	State.PendingRescanAt = nil
-
-	for oldKey in pairs(State.FruitESPFallbackPos) do
-		if not nextMap[oldKey] then
-			State.FruitESPFallbackPos[oldKey] = nil
-		end
-	end
-
-	if State.SelectedFruit and not State.ActiveFruits[State.SelectedFruit] then
-		State.SelectedFruit = nil
-		if State.FlyingToFruit and not Config.AutoNearestFruit then
-			stopFlight()
-		end
-	end
-
-	return nextMap, nextKeys
-end
-
-local function getNearestFruitEntry()
-	local bestKey, bestInfo = nil, nil
-	for key, info in pairs(State.ActiveFruits) do
-		if info.instance and info.instance.Parent and isDevFruit(info.instance) then
-			if not bestInfo or info.lastDist < bestInfo.lastDist then
-				bestKey = key
-				bestInfo = info
-			end
-		end
-	end
-	return bestKey, bestInfo
-end
-
-local function scheduleRescan(delaySec)
-	local targetTime = os.clock() + (delaySec or 0.15)
-	if not State.PendingRescanAt or targetTime < State.PendingRescanAt then
-		State.PendingRescanAt = targetTime
-	end
-end
-
-Workspace.ChildAdded:Connect(function(child)
-	if child and isDevFruit(child) then
-		scheduleRescan(0.05)
-	end
-end)
-
-Workspace.ChildRemoved:Connect(function(child)
-	if child and string.lower(tostring(child.Name)):find("fruit", 1, true) then
-		scheduleRescan(0.1)
-	end
-end)
 
 local function flyToPosition(targetPos, offsetVec, forceRestart, onDone)
 	local _, hrp, hum = getCharacterParts()
 	if not hrp or not hum then return end
 
-	local goalPos = targetPos + (offsetVec or Vector3.new(0, 2, 0))
+	local rawGoal = targetPos + (offsetVec or Vector3.new(0, 4, 0))
+	local goalPos = getSafeAboveGroundPos(rawGoal, 5)
 
 	if not forceRestart and State.CurrentTween and State.LastTweenGoal then
 		if (goalPos - State.LastTweenGoal).Magnitude < 3.0 then
@@ -502,160 +436,6 @@ local function flyToPosition(targetPos, offsetVec, forceRestart, onDone)
 	tween:Play()
 end
 
-local function safeInteract(obj, part)
-	if not obj then return end
-	local prompt = obj:FindFirstChildOfClass("ProximityPrompt") or (part and part:FindFirstChildOfClass("ProximityPrompt"))
-	if prompt then
-		safeCall(function()
-			if typeof(fireproximityprompt) == "function" then
-				fireproximityprompt(prompt)
-			else
-				prompt:InputHoldBegin()
-				task.delay(0.15, function()
-					safeCall(function() prompt:InputHoldEnd() end)
-				end)
-			end
-		end)
-	end
-	local click = obj:FindFirstChildOfClass("ClickDetector") or (part and part:FindFirstChildOfClass("ClickDetector"))
-	if click then
-		safeCall(function()
-			if typeof(fireclickdetector) == "function" then
-				fireclickdetector(click)
-			end
-		end)
-	end
-	local _, hrp = getCharacterParts()
-	if hrp and part and part:IsA("BasePart") and typeof(firetouchinterest) == "function" then
-		safeCall(function()
-			firetouchinterest(hrp, part, 0)
-			task.wait(0.05)
-			firetouchinterest(hrp, part, 1)
-		end)
-	end
-end
-
--- ==================== АВТОРАСПОЗНАВАНИЕ МОРЯ И ОСТРОВА ====================
-local SEA_DATA = {
-	Sea1 = {
-		label = "Sea 1 (First Sea)",
-		islands = {
-			{ name = "Starter Island", pos = Vector3.new(1050, 16, 1545) },
-			{ name = "Jungle", pos = Vector3.new(-1250, 12, 350) },
-			{ name = "Pirate Village", pos = Vector3.new(-1140, 5, 3830) },
-			{ name = "Desert", pos = Vector3.new(1095, 7, 4190) },
-			{ name = "Frozen Village", pos = Vector3.new(1345, 87, -1325) },
-			{ name = "Marine Fortress", pos = Vector3.new(-4505, 21, 4260) },
-			{ name = "Skylands", pos = Vector3.new(-4895, 717, -2620) },
-			{ name = "Prison", pos = Vector3.new(4855, 6, 735) },
-			{ name = "Colosseum", pos = Vector3.new(-1428, 7, -3014) },
-			{ name = "Magma Village", pos = Vector3.new(-5230, 9, 8505) },
-			{ name = "Underwater City", pos = Vector3.new(61164, 12, 1567) },
-			{ name = "Fountain City", pos = Vector3.new(5125, 4, 4050) },
-		},
-	},
-	Sea2 = {
-		label = "Sea 2 (Second Sea)",
-		islands = {
-			{ name = "Kingdom of Rose", pos = Vector3.new(-385, 73, 298) },
-			{ name = "Cafe", pos = Vector3.new(-382, 73, 290) },
-			{ name = "Green Zone", pos = Vector3.new(-2448, 73, -3210) },
-			{ name = "Factory Core", pos = Vector3.new(425, 210, -430) },
-			{ name = "Graveyard", pos = Vector3.new(-5415, 49, -720) },
-			{ name = "Snow Mountain", pos = Vector3.new(750, 402, -5270) },
-			{ name = "Hot and Cold", pos = Vector3.new(-5920, 16, -5025) },
-			{ name = "Cursed Ship", pos = Vector3.new(923, 125, 32850) },
-			{ name = "Ice Castle", pos = Vector3.new(5410, 29, -6200) },
-			{ name = "Forgotten Island", pos = Vector3.new(-3032, 317, -10075) },
-			{ name = "Dark Arena", pos = Vector3.new(3780, 14, -3498) },
-		},
-	},
-	Sea3 = {
-		label = "Sea 3 (Third Sea)",
-		islands = {
-			{ name = "Port Town", pos = Vector3.new(-290, 44, 5580) },
-			{ name = "Hydra Island", pos = Vector3.new(5225, 604, 345) },
-			{ name = "Great Tree", pos = Vector3.new(2280, 26, -6425) },
-			{ name = "Floating Turtle", pos = Vector3.new(-13275, 332, -7625) },
-			{ name = "Mansion", pos = Vector3.new(-12550, 337, -7425) },
-			{ name = "Castle on the Sea", pos = Vector3.new(-5545, 314, -2965) },
-			{ name = "Haunted Castle", pos = Vector3.new(-9515, 142, 5535) },
-			{ name = "Sea of Treats", pos = Vector3.new(-2050, 38, -12370) },
-			{ name = "Tiki Outpost", pos = Vector3.new(-16220, 10, 430) },
-		},
-	},
-}
-
-local function detectCurrentSea()
-	local placeId = game.PlaceId
-	if placeId == 2753915549 then
-		return "Sea1", SEA_DATA.Sea1
-	elseif placeId == 4442272183 then
-		return "Sea2", SEA_DATA.Sea2
-	elseif placeId == 7449423635 then
-		return "Sea3", SEA_DATA.Sea3
-	end
-
-	local mapFolder = Workspace:FindFirstChild("Map")
-	if mapFolder then
-		if mapFolder:FindFirstChild("Turtle") or mapFolder:FindFirstChild("Castle") or mapFolder:FindFirstChild("Hydra") then
-			return "Sea3", SEA_DATA.Sea3
-		end
-		if mapFolder:FindFirstChild("Dressrosa") or mapFolder:FindFirstChild("Factory") or mapFolder:FindFirstChild("Swan") then
-			return "Sea2", SEA_DATA.Sea2
-		end
-	end
-
-	local _, hrp = getCharacterParts()
-	if hrp then
-		local pos = hrp.Position
-		if math.abs(pos.X) > 14000 or math.abs(pos.Z) > 14000 then
-			return "Sea3", SEA_DATA.Sea3
-		elseif pos.Z > 15000 then
-			return "Sea2", SEA_DATA.Sea2
-		end
-	end
-
-	return "Sea1", SEA_DATA.Sea1
-end
-
-local CurrentSeaKey, CurrentSeaInfo = detectCurrentSea()
-
-local function getIslandList()
-	local _, info = detectCurrentSea()
-	local merged = {}
-	local seen = {}
-
-	local worldOrigin = Workspace:FindFirstChild("_WorldOrigin")
-	local locFolder = worldOrigin and worldOrigin:FindFirstChild("Locations")
-	if locFolder then
-		for _, loc in ipairs(locFolder:GetChildren()) do
-			if loc:IsA("BasePart") and loc.Name ~= "Sea" and loc.Name ~= "" and not seen[loc.Name] then
-				seen[loc.Name] = true
-				table.insert(merged, { name = loc.Name, pos = loc.Position })
-			end
-		end
-	end
-
-	for _, isl in ipairs(info.islands) do
-		if not seen[isl.name] then
-			seen[isl.name] = true
-			table.insert(merged, isl)
-		end
-	end
-
-	return merged
-end
-
-local function findIslandByName(name)
-	for _, isl in ipairs(getIslandList()) do
-		if isl.name == name then
-			return isl
-		end
-	end
-	return nil
-end
-
 local function flyToIsland(island, onArrived)
 	if not island then return false end
 	local _, hrp, hum = getCharacterParts()
@@ -667,7 +447,8 @@ local function flyToIsland(island, onArrived)
 	State.FlyingToFactory = false
 	State.FlyingToIsland = true
 
-	flyToPosition(island.pos, Vector3.new(0, 8, 0), true, function()
+	local safeIslandPos = getSafeAboveGroundPos(island.pos + Vector3.new(0, 14, 0), 10)
+	flyToPosition(safeIslandPos, Vector3.zero, true, function()
 		if State.FlightToken ~= token then return end
 		State.FlyingToIsland = false
 		setNoclip(false)
