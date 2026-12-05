@@ -182,6 +182,8 @@ local State = {
 	LastShakeStopTime = 0,
 	PendingRescanAt = nil,
 	FruitESPGuis = {},
+	FruitESPAnchors = {},
+	FruitESPFallbackPos = {},
 	GearESPGuis = {},
 	LocationESPGuis = {},
 	DealerESPGuis = {},
@@ -191,6 +193,7 @@ local State = {
 	FlightToken = 0,
 	UIConns = {},
 	HeartbeatConn = nil,
+	FruitESPRenderConn = nil,
 	ShakeConn = nil,
 	IsStoringFruits = false,
 	IsRefreshingStock = false,
@@ -363,7 +366,7 @@ local function isDevFruit(obj)
 	if obj == LocalPlayer.Character or obj:FindFirstChildOfClass("Humanoid") then return false end
 	local nameLower = string.lower(tostring(obj.Name))
 	if not nameLower:find("fruit", 1, true) then return false end
-	return getTargetPart(obj) ~= nil
+	return true
 end
 
 local function getDevFruitPart(obj)
@@ -384,19 +387,23 @@ local function scanDevFruitsNow()
 
 	for _, obj in ipairs(Workspace:GetChildren()) do
 		if isDevFruit(obj) then
-			local part = getDevFruitPart(obj)
-			if part then
-				local key = tostring(obj:GetDebugId())
-				local dist = hrpPos and (part.Position - hrpPos).Magnitude or 0
-				nextMap[key] = {
-					key = key,
-					name = obj.Name,
-					instance = obj,
-					part = part,
-					lastDist = dist,
-				}
-				table.insert(nextKeys, key)
+			local key = tostring(obj:GetDebugId())
+			local prev = State.ActiveFruits[key]
+			local part = getDevFruitPart(obj) or (prev and prev.part and prev.part.Parent and prev.part) or nil
+			local pos = (part and part.Parent and part.Position) or State.FruitESPFallbackPos[key]
+			if pos then
+				State.FruitESPFallbackPos[key] = pos
 			end
+			local dist = (hrpPos and pos) and (pos - hrpPos).Magnitude or (prev and prev.lastDist) or 0
+
+			nextMap[key] = {
+				key = key,
+				name = obj.Name,
+				instance = obj,
+				part = part,
+				lastDist = dist,
+			}
+			table.insert(nextKeys, key)
 		end
 	end
 
@@ -408,6 +415,12 @@ local function scanDevFruitsNow()
 	State.SortedFruitNames = nextKeys
 	State.LastScanTime = os.clock()
 	State.PendingRescanAt = nil
+
+	for oldKey in pairs(State.FruitESPFallbackPos) do
+		if not nextMap[oldKey] then
+			State.FruitESPFallbackPos[oldKey] = nil
+		end
+	end
 
 	if State.SelectedFruit and not State.ActiveFruits[State.SelectedFruit] then
 		State.SelectedFruit = nil
@@ -422,7 +435,7 @@ end
 local function getNearestFruitEntry()
 	local bestKey, bestInfo = nil, nil
 	for key, info in pairs(State.ActiveFruits) do
-		if info.part and info.part.Parent and isDevFruit(info.instance) then
+		if info.instance and info.instance.Parent and isDevFruit(info.instance) then
 			if not bestInfo or info.lastDist < bestInfo.lastDist then
 				bestKey = key
 				bestInfo = info
@@ -1174,7 +1187,7 @@ function ESPModule.createBillboard(adornee, text, color, sizeVec, pGui, guiName)
 	bg.AlwaysOnTop = true
 	bg.Enabled = true
 	bg.LightInfluence = 0
-	bg.MaxDistance = 25000
+	bg.MaxDistance = math.huge
 
 	local pill = Instance.new("Frame")
 	pill.Name = "Pill"
@@ -1209,6 +1222,8 @@ function ESPModule.upsert(mapTbl, key, adornee, text, color, sizeVec, pGui, guiN
 		mapTbl[key] = ESPModule.createBillboard(adornee, text, color, sizeVec, pGui, guiName)
 	else
 		existing.Enabled = true
+		existing.AlwaysOnTop = true
+		existing.MaxDistance = math.huge
 		if existing.Adornee ~= adornee then
 			existing.Adornee = adornee
 		end
@@ -1223,33 +1238,78 @@ function ESPModule.upsert(mapTbl, key, adornee, text, color, sizeVec, pGui, guiN
 	end
 end
 
+local function getOrCreateFruitAnchor(key, part, fallbackPos)
+	local anchor = State.FruitESPAnchors[key]
+	local pos = (part and part.Parent and part.Position) or fallbackPos
+	if not pos then return nil end
+
+	State.FruitESPFallbackPos[key] = pos
+
+	if not anchor or not anchor.Parent then
+		anchor = Instance.new("Part")
+		anchor.Name = "FruitESP_Anchor_" .. tostring(key)
+		anchor.Size = Vector3.new(0.2, 0.2, 0.2)
+		anchor.Transparency = 1
+		anchor.CanCollide = false
+		anchor.CanTouch = false
+		anchor.CanQuery = false
+		anchor.Anchored = true
+		anchor.Parent = Workspace
+		State.FruitESPAnchors[key] = anchor
+	end
+
+	anchor.CFrame = CFrame.new(pos)
+	return anchor
+end
+
+local function clearFruitAnchor(key)
+	local anchor = State.FruitESPAnchors[key]
+	if anchor then
+		safeCall(function() anchor:Destroy() end)
+		State.FruitESPAnchors[key] = nil
+	end
+	State.FruitESPFallbackPos[key] = nil
+end
+
 function ESPModule.syncFruits(pGui)
 	if not pGui or not pGui.Parent then return end
 	if not Config.FruitESP then
 		ESPModule.clearMap(State.FruitESPGuis, pGui, "FruitESP_Billboard")
+		for key in pairs(State.FruitESPAnchors) do
+			clearFruitAnchor(key)
+		end
 		return
 	end
 
-	local char = LocalPlayer.Character
-	local head = char and char:FindFirstChild("Head")
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	local anchorPos = (head and head:IsA("BasePart") and head.Position)
-		or (hrp and hrp:IsA("BasePart") and hrp.Position)
-		or getAnchorPos(char)
-
+	local _, hrp = getCharacterParts()
+	local anchorPos = getAnchorPos(LocalPlayer.Character) or (hrp and hrp.Position)
 	local validKeys = {}
 
-	for _, obj in ipairs(Workspace:GetChildren()) do
-		if isDevFruit(obj) then
-			local part = getDevFruitPart(obj)
+	for key, info in pairs(State.ActiveFruits) do
+		local obj = info.instance
+		if obj and obj.Parent and isDevFruit(obj) then
+			validKeys[key] = true
+			local part = (info.part and info.part.Parent and info.part) or getDevFruitPart(obj)
 			if part then
-				local key = tostring(obj:GetDebugId())
-				validKeys[key] = true
-				local meters = anchorPos and formatMeters((anchorPos - part.Position).Magnitude) or 0
+				info.part = part
+			end
+			local fruitPos = (part and part.Parent and part.Position) or State.FruitESPFallbackPos[key]
+			local espAdornee = (part and part.Parent and part) or getOrCreateFruitAnchor(key, part, fruitPos)
+
+			if espAdornee and fruitPos then
+				local meters = anchorPos and formatMeters((anchorPos - fruitPos).Magnitude) or 0
 				local isSelected = (State.SelectedFruit == key)
-				local txt = string.format("[%s]\n%d M", obj.Name, meters)
+				local txt = string.format("[%s]\n%d M", tostring(info.name or obj.Name), meters)
 				local accent = isSelected and Color3.fromRGB(80, 255, 175) or Color3.fromRGB(255, 255, 255)
-				ESPModule.upsert(State.FruitESPGuis, key, part, txt, accent, UDim2.new(0, 200, 0, 38), pGui, "FruitESP_Billboard")
+
+				ESPModule.upsert(State.FruitESPGuis, key, espAdornee, txt, accent, UDim2.new(0, 200, 0, 38), pGui, "FruitESP_Billboard")
+				local gui = State.FruitESPGuis[key]
+				if gui then
+					gui.Enabled = true
+					gui.AlwaysOnTop = true
+					gui.MaxDistance = math.huge
+					gui.Parent = pGui
+				end
 			end
 		end
 	end
@@ -1258,6 +1318,7 @@ function ESPModule.syncFruits(pGui)
 		if not validKeys[key] then
 			safeCall(function() gui:Destroy() end)
 			State.FruitESPGuis[key] = nil
+			clearFruitAnchor(key)
 		end
 	end
 end
@@ -1723,6 +1784,10 @@ local function createTabbedUI()
 		safeCall(function() State.HeartbeatConn:Disconnect() end)
 		State.HeartbeatConn = nil
 	end
+	if State.FruitESPRenderConn then
+		safeCall(function() State.FruitESPRenderConn:Disconnect() end)
+		State.FruitESPRenderConn = nil
+	end
 
 	local pGui = LocalPlayer:WaitForChild("PlayerGui")
 	local old = pGui:FindFirstChild("FruitCombatTabbedMenu")
@@ -1731,6 +1796,13 @@ local function createTabbedUI()
 	ESPModule.clearMap(State.GearESPGuis, pGui, "GearESP_Billboard")
 	ESPModule.clearMap(State.LocationESPGuis, pGui, "LocationESP_Billboard")
 	ESPModule.clearMap(State.DealerESPGuis, pGui, "DealerESP_Billboard")
+
+	State.FruitESPRenderConn = RunService.RenderStepped:Connect(function()
+		local guiRoot = LocalPlayer:FindFirstChild("PlayerGui")
+		if guiRoot and Config.FruitESP then
+			ESPModule.syncFruits(guiRoot)
+		end
+	end)
 
 	local screenGui = Instance.new("ScreenGui")
 	screenGui.Name = "FruitCombatTabbedMenu"
@@ -2111,7 +2183,7 @@ local function createTabbedUI()
 	end
 
 	local function beginFlightToFruitEntry(key, entry, strictTarget)
-		if not entry or not entry.part or not entry.part.Parent then return end
+		if not entry or not entry.instance or not entry.instance.Parent then return end
 		State.FlightToken += 1
 		local token = State.FlightToken
 		State.FlyingToFactory = false
@@ -2140,7 +2212,7 @@ local function createTabbedUI()
 			end
 
 			local currentEntry = State.ActiveFruits[key] or entry
-			if not currentEntry or not currentEntry.part or not currentEntry.part.Parent or not isDevFruit(currentEntry.instance) then
+			if not currentEntry or not currentEntry.instance or not currentEntry.instance.Parent or not isDevFruit(currentEntry.instance) then
 				if not strictTarget and Config.AutoNearestFruit then
 					local nearKey, nearEntry = getNearestFruitEntry()
 					if nearKey and nearEntry then
@@ -2152,16 +2224,23 @@ local function createTabbedUI()
 				return
 			end
 
+			local activePart = (currentEntry.part and currentEntry.part.Parent and currentEntry.part) or getDevFruitPart(currentEntry.instance)
+			local fruitPos = (activePart and activePart.Position) or State.FruitESPFallbackPos[key]
+			if not fruitPos then
+				finishFruitRun("Фрукт исчез")
+				return
+			end
+
 			local _, hrp = getCharacterParts()
 			if not hrp then
 				finishFruitRun(nil)
 				return
 			end
 
-			local d = (currentEntry.part.Position - hrp.Position).Magnitude
+			local d = (fruitPos - hrp.Position).Magnitude
 			if d <= 8 then
 				if Config.AutoCollectFruit then
-					safeInteract(currentEntry.instance, currentEntry.part)
+					safeInteract(currentEntry.instance, activePart)
 				end
 				if Config.AutoStoreFruit then
 					task.delay(0.3, storeOwnedFruitsNow)
@@ -2170,7 +2249,7 @@ local function createTabbedUI()
 				return
 			end
 
-			flyToPosition(currentEntry.part.Position, Vector3.new(0, 1.5, 0), false, stepToFruit)
+			flyToPosition(fruitPos, Vector3.new(0, 1.5, 0), false, stepToFruit)
 		end
 
 		stepToFruit()
@@ -2827,8 +2906,10 @@ local function createTabbedUI()
 				local _, hrp = getCharacterParts()
 				if hrp then
 					for key, info in pairs(State.ActiveFruits) do
-						if info.part and info.part.Parent then
-							local dist = (info.part.Position - hrp.Position).Magnitude
+						local activePart = (info.part and info.part.Parent and info.part) or getDevFruitPart(info.instance)
+						local fruitPos = (activePart and activePart.Position) or State.FruitESPFallbackPos[key]
+						if fruitPos then
+							local dist = (fruitPos - hrp.Position).Magnitude
 							info.lastDist = dist
 							local btn = fruitButtons[key]
 							if btn and btn.Parent then
@@ -2886,6 +2967,7 @@ local function createTabbedUI()
 end
 
 createTabbedUI()
+
 -- ==================== ДОПОЛНИТЕЛЬНЫЕ ХЕЛПЕРЫ И ГОРЯЧИЕ КЛАВИШИ ====================
 getgenv().FruitCombat = getgenv().FruitCombat or {}
 getgenv().FruitCombat.StopFlight = stopFlight
@@ -2895,7 +2977,6 @@ getgenv().FruitCombat.BuyFruit = buySelectedShopFruitNow
 getgenv().FruitCombat.StoreFruits = storeOwnedFruitsNow
 getgenv().FruitCombat.RebuildUI = createTabbedUI
 
--- Быстрая пересборка меню по F8 (на случай, если UI пропал после респавна или смены локации)
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
 	if input.KeyCode == Enum.KeyCode.F8 then
@@ -2906,7 +2987,6 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	end
 end)
 
--- Автоматически синхронизируем список островов и ESP при появлении персонажа
 LocalPlayer.CharacterAdded:Connect(function()
 	task.wait(0.5)
 	local pGui = LocalPlayer:FindFirstChild("PlayerGui")
