@@ -13,13 +13,13 @@ local Config = {
 	TweenSpeed = 280,
 	MinSpeed = 50,
 	MaxSpeed = 600,
-	FruitScanInterval = 0.8,
-	FactoryScanInterval = 0.8,
-	StoreInterval = 2.0,
-	DistanceUpdateInterval = 0.2,
+	FruitScanInterval = 1.0,
+	FactoryScanInterval = 1.0,
+	StoreInterval = 2.5,
+	DistanceUpdateInterval = 0.25,
 	StockRefreshInterval = 60,
-	AttackDelay = 0.02,
-	MinAttackDelay = 0.005,
+	AttackDelay = 0.03,
+	MinAttackDelay = 0.01,
 	MaxAttackDelay = 0.50,
 	AttackRange = 45,
 	MinAttackRange = 10,
@@ -57,26 +57,31 @@ local SAVABLE_KEYS = {
 	"SelectedFightingStyle",
 }
 
+local function safeCall(fn, ...)
+	if type(fn) ~= "function" then return false, nil end
+	return pcall(fn, ...)
+end
+
 local function saveConfig()
 	if typeof(writefile) ~= "function" then return end
 	local payload = {}
 	for _, k in ipairs(SAVABLE_KEYS) do
 		payload[k] = Config[k]
 	end
-	pcall(function()
+	safeCall(function()
 		writefile(CONFIG_FILE, HttpService:JSONEncode(payload))
 	end)
 end
 
 local function loadConfig()
 	if typeof(isfile) ~= "function" or typeof(readfile) ~= "function" then return end
-	local okExists, exists = pcall(isfile, CONFIG_FILE)
+	local okExists, exists = safeCall(isfile, CONFIG_FILE)
 	if not okExists or not exists then return end
 
-	local okRead, raw = pcall(readfile, CONFIG_FILE)
+	local okRead, raw = safeCall(readfile, CONFIG_FILE)
 	if not okRead or type(raw) ~= "string" then return end
 
-	local okDecode, data = pcall(function()
+	local okDecode, data = safeCall(function()
 		return HttpService:JSONDecode(raw)
 	end)
 	if not okDecode or type(data) ~= "table" then return end
@@ -88,7 +93,7 @@ local function loadConfig()
 	end
 
 	Config.TweenSpeed = math.clamp(tonumber(Config.TweenSpeed) or 280, Config.MinSpeed, Config.MaxSpeed)
-	Config.AttackDelay = math.clamp(tonumber(Config.AttackDelay) or 0.02, Config.MinAttackDelay, Config.MaxAttackDelay)
+	Config.AttackDelay = math.clamp(tonumber(Config.AttackDelay) or 0.03, Config.MinAttackDelay, Config.MaxAttackDelay)
 	Config.AttackRange = math.clamp(tonumber(Config.AttackRange) or 45, Config.MinAttackRange, Config.MaxAttackRange)
 	if Config.FactoryWeaponType ~= "Melee" and Config.FactoryWeaponType ~= "Fruit" and Config.FactoryWeaponType ~= "Sword" then
 		Config.FactoryWeaponType = "Melee"
@@ -120,6 +125,8 @@ local State = {
 	LastDistTime = 0,
 	LastStockTime = 0,
 	LastWeaponEquipTime = 0,
+	LastBusoTime = 0,
+	LastShakeStopTime = 0,
 	PendingRescanAt = nil,
 	FruitESPGuis = {},
 	LocationESPGuis = {},
@@ -128,20 +135,32 @@ local State = {
 	StockText = "Загрузка стока...",
 	FlightToken = 0,
 	UIConns = {},
+	HeartbeatConn = nil,
+	ShakeConn = nil,
+	IsStoringFruits = false,
+	IsRefreshingStock = false,
+	IsAttacking = false,
 }
 
 local FACTORY_FALLBACK_POS = Vector3.new(425, 210, -430)
 
-local function clearUIConns()
-	for _, conn in ipairs(State.UIConns) do
-		pcall(function() conn:Disconnect() end)
+local function disconnectList(list)
+	for i = #list, 1, -1 do
+		local conn = list[i]
+		safeCall(function()
+			if conn then conn:Disconnect() end
+		end)
+		list[i] = nil
 	end
-	table.clear(State.UIConns)
+end
+
+local function clearUIConns()
+	disconnectList(State.UIConns)
 end
 
 -- ==================== ВРЕМЯ СЕРВЕРА И ХЕЛПЕРЫ ====================
 local function getServerNow()
-	local ok, t = pcall(function()
+	local ok, t = safeCall(function()
 		return Workspace:GetServerTimeNow()
 	end)
 	if ok and typeof(t) == "number" and t > 0 then
@@ -169,14 +188,17 @@ end
 
 local function getCharacterParts()
 	local char = LocalPlayer.Character
-	if not char then return nil, nil, nil end
+	if not char or not char.Parent then return nil, nil, nil end
 	local hrp = char:FindFirstChild("HumanoidRootPart")
 	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hrp or not hrp:IsA("BasePart") or not hum or hum.Health <= 0 then
+		return nil, nil, nil
+	end
 	return char, hrp, hum
 end
 
 local function getAnchorPos(char)
-	if not char then return nil end
+	if not char or not char.Parent then return nil end
 	local head = char:FindFirstChild("Head")
 	if head and head:IsA("BasePart") then
 		return head.Position
@@ -204,7 +226,7 @@ end
 
 local function setNoclip(enabled)
 	if State.NoclipConn then
-		State.NoclipConn:Disconnect()
+		safeCall(function() State.NoclipConn:Disconnect() end)
 		State.NoclipConn = nil
 	end
 	if enabled then
@@ -225,7 +247,8 @@ end
 
 local function cancelActiveTweenOnly()
 	if State.CurrentTween then
-		pcall(function() State.CurrentTween:Cancel() end)
+		safeCall(function() State.CurrentTween:Cancel() end)
+		safeCall(function() State.CurrentTween:Destroy() end)
 		State.CurrentTween = nil
 	end
 	State.LastTweenGoal = nil
@@ -244,7 +267,7 @@ LocalPlayer.CharacterAdded:Connect(function(char)
 	stopFlight()
 	rebuildCollidableCache(char)
 	char.DescendantAdded:Connect(function(desc)
-		if desc:IsA("BasePart") then
+		if desc:IsA("BasePart") and #State.CachedCollidableParts < 120 then
 			table.insert(State.CachedCollidableParts, desc)
 		end
 	end)
@@ -391,7 +414,7 @@ end
 
 local function flyToPosition(targetPos, offsetVec, forceRestart, onDone)
 	local _, hrp, hum = getCharacterParts()
-	if not hrp or not hum or hum.Health <= 0 then return end
+	if not hrp or not hum then return end
 
 	local goalPos = targetPos + (offsetVec or Vector3.new(0, 2, 0))
 
@@ -407,7 +430,7 @@ local function flyToPosition(targetPos, offsetVec, forceRestart, onDone)
 
 	local dist = (goalPos - hrp.Position).Magnitude
 	local speed = math.max(tonumber(Config.TweenSpeed) or 280, 50)
-	local duration = math.max(dist / speed, 0.08)
+	local duration = math.clamp(dist / speed, 0.08, 45)
 
 	local tween = TweenService:Create(
 		hrp,
@@ -419,6 +442,7 @@ local function flyToPosition(targetPos, offsetVec, forceRestart, onDone)
 		if State.CurrentTween == tween then
 			State.CurrentTween = nil
 		end
+		safeCall(function() tween:Destroy() end)
 		if playbackState == Enum.PlaybackState.Completed and onDone then
 			onDone()
 		end
@@ -430,28 +454,28 @@ local function safeInteract(obj, part)
 	if not obj then return end
 	local prompt = obj:FindFirstChildOfClass("ProximityPrompt") or (part and part:FindFirstChildOfClass("ProximityPrompt"))
 	if prompt then
-		pcall(function()
-			if fireproximityprompt then
+		safeCall(function()
+			if typeof(fireproximityprompt) == "function" then
 				fireproximityprompt(prompt)
 			else
 				prompt:InputHoldBegin()
 				task.delay(0.15, function()
-					pcall(function() prompt:InputHoldEnd() end)
+					safeCall(function() prompt:InputHoldEnd() end)
 				end)
 			end
 		end)
 	end
 	local click = obj:FindFirstChildOfClass("ClickDetector") or (part and part:FindFirstChildOfClass("ClickDetector"))
 	if click then
-		pcall(function()
-			if fireclickdetector then
+		safeCall(function()
+			if typeof(fireclickdetector) == "function" then
 				fireclickdetector(click)
 			end
 		end)
 	end
 	local _, hrp = getCharacterParts()
 	if hrp and part and part:IsA("BasePart") and typeof(firetouchinterest) == "function" then
-		pcall(function()
+		safeCall(function()
 			firetouchinterest(hrp, part, 0)
 			task.wait(0.05)
 			firetouchinterest(hrp, part, 1)
@@ -589,7 +613,7 @@ end
 local function flyToIsland(island, onArrived)
 	if not island then return false end
 	local _, hrp, hum = getCharacterParts()
-	if not hrp or not hum or hum.Health <= 0 then return false end
+	if not hrp or not hum then return false end
 
 	State.FlightToken += 1
 	local token = State.FlightToken
@@ -642,22 +666,25 @@ local function getFruitStoreKey(item)
 end
 
 local function storeOwnedFruitsNow()
-	if not Config.AutoStoreFruit then return end
-	local commF = getCommF()
-	if not commF then return end
+	if not Config.AutoStoreFruit or State.IsStoringFruits then return end
+	State.IsStoringFruits = true
+	safeCall(function()
+		local commF = getCommF()
+		local backpack = LocalPlayer:FindFirstChild("Backpack")
+		if not commF or not backpack then return end
 
-	local backpack = LocalPlayer:FindFirstChild("Backpack")
-	if not backpack then return end
-
-	for _, item in ipairs(backpack:GetChildren()) do
-		if isPlayerFruitTool(item) and item.Parent == backpack then
-			local storeKey = getFruitStoreKey(item)
-			pcall(function()
-				commF:InvokeServer("StoreFruit", storeKey, item)
-			end)
-			task.wait(0.12)
+		for _, item in ipairs(backpack:GetChildren()) do
+			if not Config.AutoStoreFruit then break end
+			if isPlayerFruitTool(item) and item.Parent == backpack then
+				local storeKey = getFruitStoreKey(item)
+				safeCall(function()
+					commF:InvokeServer("StoreFruit", storeKey, item)
+				end)
+				task.wait(0.18)
+			end
 		end
-	end
+	end)
+	State.IsStoringFruits = false
 end
 
 -- ==================== СТОК ФРУКТОВ (NORMAL & ADVANCE) ====================
@@ -677,7 +704,7 @@ local function fetchStockSection(headerTitle, isAdvanced)
 		return out .. "- CommF_ not found.\n"
 	end
 
-	local ok, result = pcall(function()
+	local ok, result = safeCall(function()
 		if isAdvanced then
 			return commF:InvokeServer("GetFruits", true)
 		else
@@ -704,10 +731,15 @@ local function fetchStockSection(headerTitle, isAdvanced)
 end
 
 local function refreshFruitStockNow()
-	local advText = fetchStockSection("Advance Fruit Stock", true)
-	local normText = fetchStockSection("Normal Fruit Stock", false)
-	State.StockText = advText .. "\n" .. normText
-	State.LastStockTime = os.clock()
+	if State.IsRefreshingStock then return State.StockText end
+	State.IsRefreshingStock = true
+	safeCall(function()
+		local advText = fetchStockSection("Advance Fruit Stock", true)
+		local normText = fetchStockSection("Normal Fruit Stock", false)
+		State.StockText = advText .. "\n" .. normText
+		State.LastStockTime = os.clock()
+	end)
+	State.IsRefreshingStock = false
 	return State.StockText
 end
 
@@ -805,7 +837,7 @@ local function equipFightingStyle(char, preferredName, force)
 	end
 
 	local now = os.clock()
-	if not force and (now - State.LastWeaponEquipTime) < 0.25 then
+	if not force and (now - State.LastWeaponEquipTime) < 0.35 then
 		return current
 	end
 
@@ -816,14 +848,12 @@ local function equipFightingStyle(char, preferredName, force)
 
 	State.LastWeaponEquipTime = now
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	if styleTool.Parent ~= char then
-		if hum then
-			pcall(function()
-				hum:EquipTool(styleTool)
-			end)
-		end
+	if styleTool.Parent ~= char and hum and hum.Health > 0 then
+		safeCall(function()
+			hum:EquipTool(styleTool)
+		end)
 		if styleTool.Parent ~= char then
-			pcall(function()
+			safeCall(function()
 				styleTool.Parent = char
 			end)
 		end
@@ -897,24 +927,22 @@ local function equipWeaponByType(char, weaponType, force)
 	end
 
 	local now = os.clock()
-	if not force and (now - State.LastWeaponEquipTime) < 0.25 then
+	if not force and (now - State.LastWeaponEquipTime) < 0.35 then
 		return current
 	end
 
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	local backpack = LocalPlayer:FindFirstChild("Backpack")
-	if not backpack then return current end
+	if not backpack or not hum or hum.Health <= 0 then return current end
 
 	for _, item in ipairs(backpack:GetChildren()) do
 		if item:IsA("Tool") and classifyTool(item) == weaponType then
 			State.LastWeaponEquipTime = now
-			if hum then
-				pcall(function()
-					hum:EquipTool(item)
-				end)
-			end
+			safeCall(function()
+				hum:EquipTool(item)
+			end)
 			if item.Parent ~= char then
-				pcall(function()
+				safeCall(function()
 					item.Parent = char
 				end)
 			end
@@ -1003,7 +1031,7 @@ local function scanFruitsNow()
 end
 
 local function scheduleRescan(delaySec)
-	local targetTime = os.clock() + (delaySec or 0.1)
+	local targetTime = os.clock() + (delaySec or 0.15)
 	if not State.PendingRescanAt or targetTime < State.PendingRescanAt then
 		State.PendingRescanAt = targetTime
 	end
@@ -1013,18 +1041,40 @@ Workspace.DescendantAdded:Connect(function(desc)
 	if desc and not isInsideMapOrPlayer(desc) and (desc:IsA("Tool") or desc:IsA("Model") or desc:IsA("BasePart")) then
 		local lower = string.lower(desc.Name)
 		if lower:find("fruit", 1, true) or desc:GetAttribute("OriginalName") ~= nil or desc.Name == "Handle" then
-			scheduleRescan(0.08)
+			scheduleRescan(0.15)
 		end
 	end
 end)
 
 Workspace.ChildRemoved:Connect(function(child)
 	if child then
-		scheduleRescan(0.1)
+		scheduleRescan(0.2)
 	end
 end)
 
 -- ==================== ПОИСК И АВТОФАРМ ФАБРИКИ ====================
+local function findCorePartInRoot(root)
+	if not root then return nil end
+	for _, child in ipairs(root:GetChildren()) do
+		if child:IsA("BasePart") then
+			local dLower = string.lower(child.Name)
+			if dLower == "core" or dLower == "factorycore" or dLower:find("core", 1, true) then
+				return child
+			end
+		elseif child:IsA("Model") or child:IsA("Folder") then
+			for _, sub in ipairs(child:GetChildren()) do
+				if sub:IsA("BasePart") then
+					local sLower = string.lower(sub.Name)
+					if sLower == "core" or sLower == "factorycore" or sLower:find("core", 1, true) then
+						return sub
+					end
+				end
+			end
+		end
+	end
+	return getTargetPart(root)
+end
+
 local function findFactoryTarget()
 	local _, hrp = getCharacterParts()
 	local hrpPos = hrp and hrp.Position or nil
@@ -1049,21 +1099,7 @@ local function findFactoryTarget()
 	end
 
 	for _, root in ipairs(candidates) do
-		local corePart = nil
-		for _, desc in ipairs(root:GetDescendants()) do
-			if desc:IsA("BasePart") then
-				local dLower = string.lower(desc.Name)
-				if dLower == "core" or dLower == "factorycore" or dLower:find("core", 1, true) then
-					corePart = desc
-					break
-				end
-			end
-		end
-
-		if not corePart then
-			corePart = getTargetPart(root)
-		end
-
+		local corePart = findCorePartInRoot(root)
 		if corePart and corePart:IsA("BasePart") and corePart.Parent then
 			local d = hrpPos and (corePart.Position - hrpPos).Magnitude or 0
 			if d < bestDist then
@@ -1111,20 +1147,20 @@ end
 -- ==================== ESP (FRUITS, LOCATIONS, ADVANCED DEALER) ====================
 local function clearGuiMap(mapTbl, pGui, guiName)
 	for key, gui in pairs(mapTbl) do
-		pcall(function() gui:Destroy() end)
+		safeCall(function() gui:Destroy() end)
 		mapTbl[key] = nil
 	end
 	if pGui and guiName then
 		for _, child in ipairs(pGui:GetChildren()) do
 			if child:IsA("BillboardGui") and child.Name == guiName then
-				pcall(function() child:Destroy() end)
+				safeCall(function() child:Destroy() end)
 			end
 		end
 	end
 end
 
 local function createBillboard(adornee, text, color, sizeVec, pGui, guiName)
-	if not adornee or not adornee.Parent then return nil end
+	if not adornee or not adornee.Parent or not pGui then return nil end
 	local bg = Instance.new("BillboardGui")
 	bg.Name = guiName
 	bg.Adornee = adornee
@@ -1183,7 +1219,7 @@ local function upsertBillboard(mapTbl, key, adornee, text, color, sizeVec, pGui,
 end
 
 local function syncFruitESP(pGui)
-	if not pGui then return end
+	if not pGui or not pGui.Parent then return end
 	if not Config.FruitESP then
 		clearGuiMap(State.FruitESPGuis, pGui, "FruitESP_Billboard")
 		return
@@ -1213,14 +1249,14 @@ local function syncFruitESP(pGui)
 
 	for key, gui in pairs(State.FruitESPGuis) do
 		if not validIds[key] then
-			pcall(function() gui:Destroy() end)
+			safeCall(function() gui:Destroy() end)
 			State.FruitESPGuis[key] = nil
 		end
 	end
 end
 
 local function syncLocationESP(pGui)
-	if not pGui then return end
+	if not pGui or not pGui.Parent then return end
 	if not Config.LocationESP then
 		clearGuiMap(State.LocationESPGuis, pGui, "LocationESP_Billboard")
 		return
@@ -1249,14 +1285,14 @@ local function syncLocationESP(pGui)
 
 	for key, gui in pairs(State.LocationESPGuis) do
 		if not validIds[key] then
-			pcall(function() gui:Destroy() end)
+			safeCall(function() gui:Destroy() end)
 			State.LocationESPGuis[key] = nil
 		end
 	end
 end
 
 local function syncDealerESP(pGui)
-	if not pGui then return end
+	if not pGui or not pGui.Parent then return end
 	if not Config.DealerESP then
 		clearGuiMap(State.DealerESPGuis, pGui, "DealerESP_Billboard")
 		return
@@ -1287,7 +1323,7 @@ local function syncDealerESP(pGui)
 
 	for key, gui in pairs(State.DealerESPGuis) do
 		if not validIds[key] then
-			pcall(function() gui:Destroy() end)
+			safeCall(function() gui:Destroy() end)
 			State.DealerESPGuis[key] = nil
 		end
 	end
@@ -1296,10 +1332,14 @@ end
 -- ==================== КАМЕРА, ФАБРИКА И FAST ATTACK ====================
 local function stopCameraShake()
 	if not Config.NoCameraShake then return end
+	local now = os.clock()
+	if (now - State.LastShakeStopTime) < 1.0 then return end
+	State.LastShakeStopTime = now
+
 	local utilFolder = ReplicatedStorage:FindFirstChild("Util")
 	local shakerModule = utilFolder and utilFolder:FindFirstChild("CameraShaker")
 	if shakerModule then
-		pcall(function()
+		safeCall(function()
 			local shaker = require(shakerModule)
 			if shaker and typeof(shaker.Stop) == "function" then
 				shaker:Stop()
@@ -1320,13 +1360,16 @@ end
 
 local function ensureBuso(char)
 	if not Config.AutoBuso or not char then return end
-	if not char:FindFirstChild("HasBuso") then
-		local commF = getCommF()
-		if commF then
-			pcall(function()
-				commF:InvokeServer("Buso")
-			end)
-		end
+	if char:FindFirstChild("HasBuso") then return end
+	local now = os.clock()
+	if (now - State.LastBusoTime) < 2.5 then return end
+	State.LastBusoTime = now
+
+	local commF = getCommF()
+	if commF then
+		safeCall(function()
+			commF:InvokeServer("Buso")
+		end)
 	end
 end
 
@@ -1367,53 +1410,59 @@ local function collectHitParts(hrp, maxRange)
 end
 
 local function executeFastAttackCycle()
-	local char, hrp, hum = getCharacterParts()
-	if not char or not hrp or not hum or hum.Health <= 0 then return end
+	if State.IsAttacking then return end
+	State.IsAttacking = true
 
-	ensureBuso(char)
+	safeCall(function()
+		local char, hrp = getCharacterParts()
+		if not char or not hrp then return end
 
-	if Config.AutoFactory then
-		equipWeaponByType(char, Config.FactoryWeaponType, false)
-	end
+		ensureBuso(char)
 
-	if not Config.FastAttack then return end
+		if Config.AutoFactory then
+			equipWeaponByType(char, Config.FactoryWeaponType, false)
+		end
 
-	local tool = char:FindFirstChildOfClass("Tool")
-	if not tool then return end
+		if not Config.FastAttack then return end
 
-	local targets = collectHitParts(hrp, Config.AttackRange)
-	if #targets == 0 then return end
+		local tool = char:FindFirstChildOfClass("Tool")
+		if not tool then return end
 
-	local regAttack, regHit = findNetRemotes()
-	if regAttack and regHit and regAttack:IsA("RemoteEvent") and regHit:IsA("RemoteEvent") then
-		pcall(function()
-			regAttack:FireServer(Config.AttackDelay)
-			regHit:FireServer(targets[1][2], targets)
+		local targets = collectHitParts(hrp, Config.AttackRange)
+		if #targets == 0 then return end
+
+		local regAttack, regHit = findNetRemotes()
+		if regAttack and regHit and regAttack:IsA("RemoteEvent") and regHit:IsA("RemoteEvent") then
+			safeCall(function()
+				regAttack:FireServer(Config.AttackDelay)
+				regHit:FireServer(targets[1][2], targets)
+			end)
+		end
+
+		safeCall(function()
+			tool:Activate()
 		end)
-	end
-
-	pcall(function()
-		tool:Activate()
 	end)
+
+	State.IsAttacking = false
 end
 
 do
 	task.spawn(function()
 		while true do
-			local delaySec = math.clamp(tonumber(Config.AttackDelay) or 0.02, Config.MinAttackDelay, Config.MaxAttackDelay)
-			if delaySec <= 0.016 then
-				RunService.Heartbeat:Wait()
-			else
-				task.wait(delaySec)
-			end
+			local delaySec = math.clamp(tonumber(Config.AttackDelay) or 0.03, Config.MinAttackDelay, Config.MaxAttackDelay)
+			task.wait(delaySec)
 			if Config.FastAttack or Config.AutoBuso or Config.AutoFactory then
-				pcall(executeFastAttackCycle)
+				executeFastAttackCycle()
 			end
 		end
 	end)
 
-	RunService.Heartbeat:Connect(function()
-		if Config.FastAttack or Config.NoCameraShake then
+	if State.ShakeConn then
+		safeCall(function() State.ShakeConn:Disconnect() end)
+	end
+	State.ShakeConn = RunService.Heartbeat:Connect(function()
+		if Config.NoCameraShake then
 			stopCameraShake()
 		end
 	end)
@@ -1522,10 +1571,14 @@ end
 -- ==================== ПОЛНЫЙ ИНТЕРФЕЙС С ВКЛАДКАМИ ====================
 local function createTabbedUI()
 	clearUIConns()
+	if State.HeartbeatConn then
+		safeCall(function() State.HeartbeatConn:Disconnect() end)
+		State.HeartbeatConn = nil
+	end
 
 	local pGui = LocalPlayer:WaitForChild("PlayerGui")
 	local old = pGui:FindFirstChild("FruitCombatTabbedMenu")
-	if old then old:Destroy() end
+	if old then safeCall(function() old:Destroy() end) end
 	clearGuiMap(State.FruitESPGuis, pGui, "FruitESP_Billboard")
 	clearGuiMap(State.LocationESPGuis, pGui, "LocationESP_Billboard")
 	clearGuiMap(State.DealerESPGuis, pGui, "DealerESP_Billboard")
@@ -1845,7 +1898,7 @@ local function createTabbedUI()
 
 		for _, child in ipairs(scroll:GetChildren()) do
 			if child:IsA("TextButton") then
-				child:Destroy()
+				safeCall(function() child:Destroy() end)
 			end
 		end
 		table.clear(fruitButtons)
@@ -1949,7 +2002,10 @@ local function createTabbedUI()
 			end
 
 			local _, hrp = getCharacterParts()
-			if not hrp then return end
+			if not hrp then
+				finishFruitRun(nil)
+				return
+			end
 
 			local d = (currentEntry.part.Position - hrp.Position).Magnitude
 			if d <= 8 then
@@ -2088,7 +2144,7 @@ local function createTabbedUI()
 	combatNote.Font = Enum.Font.Gotham
 	combatNote.TextSize = 11
 	combatNote.TextWrapped = true
-	combatNote.Text = "Задержка от 0.005s. Магнит и переключение инвентаря отключены."
+	combatNote.Text = "Стабильный режим: защита от ошибок, плавный фоновый цикл и экономия ресурсов."
 	combatNote.Parent = combatPage
 	Instance.new("UICorner", combatNote).CornerRadius = UDim.new(0, 6)
 
@@ -2265,7 +2321,7 @@ local function createTabbedUI()
 
 		for _, child in ipairs(islandScroll:GetChildren()) do
 			if child:IsA("TextButton") then
-				child:Destroy()
+				safeCall(function() child:Destroy() end)
 			end
 		end
 		table.clear(islandButtons)
@@ -2376,126 +2432,129 @@ local function createTabbedUI()
 	end)
 
 	-- ==================== ОБЩИЙ ЦИКЛ ====================
-	RunService.Heartbeat:Connect(function()
-		local now = os.clock()
+	State.HeartbeatConn = RunService.Heartbeat:Connect(function()
+		safeCall(function()
+			if not screenGui.Parent then return end
+			local now = os.clock()
 
-		if State.PendingRescanAt and now >= State.PendingRescanAt then
-			scanFruitsNow()
-			refreshFruitButtons()
-		elseif now - State.LastScanTime >= Config.FruitScanInterval then
-			scanFruitsNow()
-			refreshFruitButtons()
-		end
-
-		if Config.AutoFactory and not State.FlyingToFruit and not State.FlyingToIsland then
-			local targetName, targetEntry = nil, nil
-			if State.SelectedFruit and State.ActiveFruits[State.SelectedFruit] then
-				targetName = State.SelectedFruit
-				targetEntry = State.ActiveFruits[State.SelectedFruit]
-			elseif Config.AutoNearestFruit then
-				targetName, targetEntry = getNearestFruitEntry()
-			end
-			if targetName and targetEntry then
-				beginFlightToFruitEntry(targetName, targetEntry, State.SelectedFruit == targetName and not Config.AutoNearestFruit)
-			end
-		end
-
-		if Config.AutoStoreFruit and (now - State.LastStoreTime >= Config.StoreInterval) then
-			State.LastStoreTime = now
-			task.spawn(storeOwnedFruitsNow)
-		end
-
-		if now - State.LastStockTime >= Config.StockRefreshInterval then
-			State.LastStockTime = now
-			task.spawn(function()
-				local txt = refreshFruitStockNow()
-				applyStockText(txt)
-			end)
-		end
-
-		if Config.AutoFactory and (now - State.LastFactoryScanTime >= Config.FactoryScanInterval) then
-			State.LastFactoryScanTime = now
-			State.FactoryTarget = findFactoryTarget()
-			local char, hrp = getCharacterParts()
-			if char then
-				equipWeaponByType(char, Config.FactoryWeaponType, false)
+			if State.PendingRescanAt and now >= State.PendingRescanAt then
+				scanFruitsNow()
+				refreshFruitButtons()
+			elseif now - State.LastScanTime >= Config.FruitScanInterval then
+				scanFruitsNow()
+				refreshFruitButtons()
 			end
 
-			local goalPos = getFactoryGoalPos(State.FactoryTarget)
-			if goalPos and hrp then
-				local distToGoal = (goalPos - hrp.Position).Magnitude
-				State.FactoryStatusText = State.FactoryTarget.part
-					and string.format("Фабрика найдена (%.0fm)", distToGoal)
-					or string.format("Полёт к фабрике (%.0fm)", distToGoal)
-
-				if not State.FlyingToFruit and not State.FlyingToIsland then
-					State.FlyingToFactory = true
-					if distToGoal > 18 then
-						flyToPosition(goalPos, Vector3.new(0, 14, 0), false, nil)
-					end
-				end
-			else
-				State.FactoryStatusText = "Фабрика: не найдена (ожидание)"
-				if State.FlyingToFactory then
-					stopFlight()
-				end
-			end
-			factoryStatusLabel.Text = State.FactoryStatusText
-		elseif not Config.AutoFactory then
-			State.FactoryStatusText = "Фабрика: выключена"
-			factoryStatusLabel.Text = State.FactoryStatusText
-		end
-
-		if now - State.LastDistTime >= Config.DistanceUpdateInterval then
-			State.LastDistTime = now
-			title.Text = buildHeaderText()
-
-			local _, hrp = getCharacterParts()
-			if hrp then
-				for name, info in pairs(State.ActiveFruits) do
-					if info.part and info.part.Parent then
-						local dist = (info.part.Position - hrp.Position).Magnitude
-						info.lastDist = dist
-						local btn = fruitButtons[name]
-						if btn and btn.Parent then
-							btn.Text = string.format("%s (%.0fm)", name, dist)
-						end
-					end
-				end
-
+			if Config.AutoFactory and not State.FlyingToFruit and not State.FlyingToIsland then
+				local targetName, targetEntry = nil, nil
 				if State.SelectedFruit and State.ActiveFruits[State.SelectedFruit] then
-					local curDist = State.ActiveFruits[State.SelectedFruit].lastDist
-					distLabel.Text = string.format("Дистанция до %s: %.1f", State.SelectedFruit, curDist)
-				else
-					local nearName, nearEntry = getNearestFruitEntry()
-					if nearName and nearEntry then
-						distLabel.Text = string.format("Ближайший %s: %.1f", nearName, nearEntry.lastDist)
-					else
-						distLabel.Text = Config.AutoNearestFruit and "Дистанция: жду спавн..." or "Дистанция: —"
-					end
+					targetName = State.SelectedFruit
+					targetEntry = State.ActiveFruits[State.SelectedFruit]
+				elseif Config.AutoNearestFruit then
+					targetName, targetEntry = getNearestFruitEntry()
 				end
-
-				if Config.AutoNearestFruit and not State.SelectedFruit and not State.FlyingToFactory and not State.FlyingToIsland then
-					local nearName, nearEntry = getNearestFruitEntry()
-					if nearName and nearEntry and not State.FlyingToFruit then
-						beginFlightToFruitEntry(nearName, nearEntry, false)
-					end
-				end
-
-				if tpPage.Visible then
-					for _, item in pairs(islandButtons) do
-						if item.button and item.button.Parent and item.data then
-							local d = (item.data.pos - hrp.Position).Magnitude
-							item.button.Text = string.format("%s (%.0fm)", item.data.name, d)
-						end
-					end
+				if targetName and targetEntry then
+					beginFlightToFruitEntry(targetName, targetEntry, State.SelectedFruit == targetName and not Config.AutoNearestFruit)
 				end
 			end
 
-			syncFruitESP(pGui)
-			syncLocationESP(pGui)
-			syncDealerESP(pGui)
-		end
+			if Config.AutoStoreFruit and not State.IsStoringFruits and (now - State.LastStoreTime >= Config.StoreInterval) then
+				State.LastStoreTime = now
+				task.spawn(storeOwnedFruitsNow)
+			end
+
+			if not State.IsRefreshingStock and (now - State.LastStockTime >= Config.StockRefreshInterval) then
+				State.LastStockTime = now
+				task.spawn(function()
+					local txt = refreshFruitStockNow()
+					applyStockText(txt)
+				end)
+			end
+
+			if Config.AutoFactory and (now - State.LastFactoryScanTime >= Config.FactoryScanInterval) then
+				State.LastFactoryScanTime = now
+				State.FactoryTarget = findFactoryTarget()
+				local char, hrp = getCharacterParts()
+				if char then
+					equipWeaponByType(char, Config.FactoryWeaponType, false)
+				end
+
+				local goalPos = getFactoryGoalPos(State.FactoryTarget)
+				if goalPos and hrp then
+					local distToGoal = (goalPos - hrp.Position).Magnitude
+					State.FactoryStatusText = State.FactoryTarget.part
+						and string.format("Фабрика найдена (%.0fm)", distToGoal)
+						or string.format("Полёт к фабрике (%.0fm)", distToGoal)
+
+					if not State.FlyingToFruit and not State.FlyingToIsland then
+						State.FlyingToFactory = true
+						if distToGoal > 18 then
+							flyToPosition(goalPos, Vector3.new(0, 14, 0), false, nil)
+						end
+					end
+				else
+					State.FactoryStatusText = "Фабрика: не найдена (ожидание)"
+					if State.FlyingToFactory then
+						stopFlight()
+					end
+				end
+				factoryStatusLabel.Text = State.FactoryStatusText
+			elseif not Config.AutoFactory then
+				State.FactoryStatusText = "Фабрика: выключена"
+				factoryStatusLabel.Text = State.FactoryStatusText
+			end
+
+			if now - State.LastDistTime >= Config.DistanceUpdateInterval then
+				State.LastDistTime = now
+				title.Text = buildHeaderText()
+
+				local _, hrp = getCharacterParts()
+				if hrp then
+					for name, info in pairs(State.ActiveFruits) do
+						if info.part and info.part.Parent then
+							local dist = (info.part.Position - hrp.Position).Magnitude
+							info.lastDist = dist
+							local btn = fruitButtons[name]
+							if btn and btn.Parent then
+								btn.Text = string.format("%s (%.0fm)", name, dist)
+							end
+						end
+					end
+
+					if State.SelectedFruit and State.ActiveFruits[State.SelectedFruit] then
+						local curDist = State.ActiveFruits[State.SelectedFruit].lastDist
+						distLabel.Text = string.format("Дистанция до %s: %.1f", State.SelectedFruit, curDist)
+					else
+						local nearName, nearEntry = getNearestFruitEntry()
+						if nearName and nearEntry then
+							distLabel.Text = string.format("Ближайший %s: %.1f", nearName, nearEntry.lastDist)
+						else
+							distLabel.Text = Config.AutoNearestFruit and "Дистанция: жду спавн..." or "Дистанция: —"
+						end
+					end
+
+					if Config.AutoNearestFruit and not State.SelectedFruit and not State.FlyingToFactory and not State.FlyingToIsland then
+						local nearName, nearEntry = getNearestFruitEntry()
+						if nearName and nearEntry and not State.FlyingToFruit then
+							beginFlightToFruitEntry(nearName, nearEntry, false)
+						end
+					end
+
+					if tpPage.Visible then
+						for _, item in pairs(islandButtons) do
+							if item.button and item.button.Parent and item.data then
+								local d = (item.data.pos - hrp.Position).Magnitude
+								item.button.Text = string.format("%s (%.0fm)", item.data.name, d)
+							end
+						end
+					end
+				end
+
+				syncFruitESP(pGui)
+				syncLocationESP(pGui)
+				syncDealerESP(pGui)
+			end
+		end)
 	end)
 
 	scanFruitsNow()
