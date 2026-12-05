@@ -377,6 +377,7 @@ local function isInsideMapOrPlayer(obj)
 	return false
 end
 
+-- Строгая проверка: только реальный фрукт для подбора/фарма, без случайных деталей окружения
 local function isFruitInstance(obj)
 	if not obj or not obj.Parent then return false end
 	if isLocationOrMapName(obj.Name) then return false end
@@ -387,27 +388,19 @@ local function isFruitInstance(obj)
 	if obj:IsA("Tool") then
 		local lower = string.lower(obj.Name)
 		local tipLower = string.lower(tostring(obj.ToolTip or ""))
-		local hasMarker = lower:find("fruit", 1, true) ~= nil
-			or tipLower:find("fruit", 1, true) ~= nil
-			or obj:FindFirstChild("EatRemote", true) ~= nil
+		local hasFruitSignature = obj:FindFirstChild("EatRemote", true) ~= nil
 			or obj:FindFirstChild("Fruit", true) ~= nil
-			or obj:GetAttribute("OriginalName") ~= nil
-		return hasMarker and getTargetPart(obj) ~= nil
+			or tipLower:find("fruit", 1, true) ~= nil
+			or (lower:find("fruit", 1, true) ~= nil and obj:GetAttribute("OriginalName") ~= nil)
+		return hasFruitSignature and getTargetPart(obj) ~= nil
 	end
 
 	if obj:IsA("Model") then
 		local lower = string.lower(obj.Name)
-		local hasMarker = lower:find("fruit", 1, true) ~= nil
-			or obj:GetAttribute("OriginalName") ~= nil
-			or obj:FindFirstChild("EatRemote", true) ~= nil
-		return hasMarker and getTargetPart(obj) ~= nil
-	end
-
-	if obj:IsA("BasePart") then
-		local lower = string.lower(obj.Name)
-		if lower:find("fruit", 1, true) or obj:GetAttribute("OriginalName") ~= nil then
-			return true
-		end
+		local hasHandle = obj:FindFirstChild("Handle") ~= nil or obj:FindFirstChild("Handle", true) ~= nil
+		local hasFruitSignature = obj:FindFirstChild("EatRemote", true) ~= nil
+			or (hasHandle and (lower:find("fruit", 1, true) ~= nil or obj:GetAttribute("OriginalName") ~= nil))
+		return hasFruitSignature and getTargetPart(obj) ~= nil
 	end
 
 	return false
@@ -997,7 +990,7 @@ end
 local function getNearestFruitEntry()
 	local bestName, bestInfo = nil, nil
 	for name, info in pairs(State.ActiveFruits) do
-		if info.part and info.part.Parent then
+		if info.part and info.part.Parent and isFruitInstance(info.instance) then
 			if not bestInfo or info.lastDist < bestInfo.lastDist then
 				bestName = name
 				bestInfo = info
@@ -1236,20 +1229,22 @@ local function syncFruitESP(pGui)
 	local validIds = {}
 
 	for name, info in pairs(State.ActiveFruits) do
-		local part = info.part
-		if (not part or not part.Parent) and info.instance and info.instance.Parent then
-			part = getTargetPart(info.instance)
-			info.part = part
-		end
+		if info.instance and info.instance.Parent and isFruitInstance(info.instance) then
+			local part = info.part
+			if not part or not part.Parent then
+				part = getTargetPart(info.instance)
+				info.part = part
+			end
 
-		if part and part.Parent and not isInsideMapOrPlayer(part) then
-			local key = info.id or name
-			validIds[key] = true
-			local meters = anchor and formatMeters((anchor - part.Position).Magnitude) or formatMeters(info.lastDist or 0)
-			local isSelected = (State.SelectedFruit == name)
-			local txt = string.format("[%s]\n%d M", name, meters)
-			local accent = isSelected and Color3.fromRGB(80, 255, 175) or Color3.fromRGB(255, 225, 70)
-			upsertBillboard(State.FruitESPGuis, key, part, txt, accent, UDim2.new(0, 195, 0, 42), pGui, "FruitESP_Billboard")
+			if part and part.Parent and not isInsideMapOrPlayer(part) then
+				local key = info.id or name
+				validIds[key] = true
+				local meters = anchor and formatMeters((anchor - part.Position).Magnitude) or formatMeters(info.lastDist or 0)
+				local isSelected = (State.SelectedFruit == name)
+				local txt = string.format("[%s]\n%d M", name, meters)
+				local accent = isSelected and Color3.fromRGB(80, 255, 175) or Color3.fromRGB(255, 225, 70)
+				upsertBillboard(State.FruitESPGuis, key, part, txt, accent, UDim2.new(0, 195, 0, 42), pGui, "FruitESP_Billboard")
+			end
 		end
 	end
 
@@ -2092,7 +2087,7 @@ local function createTabbedUI()
 			end
 
 			local currentEntry = State.ActiveFruits[name] or entry
-			if not currentEntry or not currentEntry.part or not currentEntry.part.Parent then
+			if not currentEntry or not currentEntry.part or not currentEntry.part.Parent or not isFruitInstance(currentEntry.instance) then
 				if not strictTarget and Config.AutoNearestFruit then
 					local nearName, nearEntry = getNearestFruitEntry()
 					if nearName and nearEntry then
