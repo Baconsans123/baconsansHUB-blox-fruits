@@ -9,6 +9,50 @@ local Workspace = game:GetService("Workspace")
 local LocalPlayer = Players.LocalPlayer
 local safeCloneRef = (typeof(cloneref) == "function") and cloneref or function(obj) return obj end
 
+local SHOP_FRUITS = {
+	"Rocket-Rocket",
+	"Spin-Spin",
+	"Blade-Blade",
+	"Spring-Spring",
+	"Bomb-Bomb",
+	"Smoke-Smoke",
+	"Spike-Spike",
+	"Flame-Flame",
+	"Ice-Ice",
+	"Sand-Sand",
+	"Dark-Dark",
+	"Eagle-Eagle",
+	"Diamond-Diamond",
+	"Light-Light",
+	"Rubber-Rubber",
+	"Ghost-Ghost",
+	"Magma-Magma",
+	"Quake-Quake",
+	"Buddha-Buddha",
+	"Love-Love",
+	"Creation-Creation",
+	"Spider-Spider",
+	"Sound-Sound",
+	"Phoenix-Phoenix",
+	"Portal-Portal",
+	"Lightning-Lightning",
+	"Pain-Pain",
+	"Blizzard-Blizzard",
+	"Gravity-Gravity",
+	"T-Rex-T-Rex",
+	"Mammoth-Mammoth",
+	"Dough-Dough",
+	"Shadow-Shadow",
+	"Venom-Venom",
+	"Gas-Gas",
+	"Control-Control",
+	"Spirit-Spirit",
+	"Leopard-Leopard",
+	"Yeti-Yeti",
+	"Kitsune-Kitsune",
+	"Dragon-Dragon",
+}
+
 -- ==================== НАСТРОЙКИ ====================
 local Config = {
 	TweenSpeed = 280,
@@ -27,6 +71,7 @@ local Config = {
 	MaxAttackRange = 90,
 	NoCameraShake = true,
 	FruitESP = true,
+	GearESP = false,
 	LocationESP = false,
 	DealerESP = false,
 	AutoCollectFruit = true,
@@ -37,6 +82,7 @@ local Config = {
 	AutoFactory = false,
 	FactoryWeaponType = "Melee",
 	SelectedFightingStyle = "Auto",
+	SelectedShopFruit = SHOP_FRUITS[1],
 }
 
 local CONFIG_FILE = "FruitCombat_Config.json"
@@ -46,6 +92,7 @@ local SAVABLE_KEYS = {
 	"AttackRange",
 	"NoCameraShake",
 	"FruitESP",
+	"GearESP",
 	"LocationESP",
 	"DealerESP",
 	"AutoCollectFruit",
@@ -56,6 +103,7 @@ local SAVABLE_KEYS = {
 	"AutoFactory",
 	"FactoryWeaponType",
 	"SelectedFightingStyle",
+	"SelectedShopFruit",
 }
 
 local function safeCall(fn, ...)
@@ -102,9 +150,13 @@ local function loadConfig()
 	if type(Config.SelectedFightingStyle) ~= "string" or Config.SelectedFightingStyle == "" then
 		Config.SelectedFightingStyle = "Auto"
 	end
+	if type(Config.SelectedShopFruit) ~= "string" or Config.SelectedShopFruit == "" then
+		Config.SelectedShopFruit = SHOP_FRUITS[1]
+	end
 end
 
 loadConfig()
+getgenv().SelectFruit = Config.SelectedShopFruit
 
 -- ==================== СОСТОЯНИЕ И КЭШ ====================
 local State = {
@@ -130,16 +182,19 @@ local State = {
 	LastShakeStopTime = 0,
 	PendingRescanAt = nil,
 	FruitESPGuis = {},
+	GearESPGuis = {},
 	LocationESPGuis = {},
 	DealerESPGuis = {},
 	FactoryStatusText = "Фабрика: ожидание",
 	StockText = "Загрузка стока...",
+	ShopStatusText = "Выбран: " .. tostring(Config.SelectedShopFruit),
 	FlightToken = 0,
 	UIConns = {},
 	HeartbeatConn = nil,
 	ShakeConn = nil,
 	IsStoringFruits = false,
 	IsRefreshingStock = false,
+	IsBuyingFruit = false,
 	IsAttacking = false,
 	NetCache = {
 		regAttack = nil,
@@ -278,27 +333,6 @@ if LocalPlayer.Character then
 	rebuildCollidableCache(LocalPlayer.Character)
 end
 
-local function canonicalFruitName(rawName)
-	if typeof(rawName) ~= "string" then return "" end
-	local s = rawName:gsub("^%s+", ""):gsub("%s+$", "")
-	s = s:gsub("%s*%[?%-?%s*[Ff][Rr][Uu][Ii][Tt]%s*%]?%s*$", "")
-	s = s:gsub("^%s*[Ff][Rr][Uu][Ii][Tt]%s*[%-:]?%s*", "")
-	s = s:gsub("^%s+", ""):gsub("%s+$", "")
-	return s
-end
-
-local function getFruitDisplayName(obj)
-	if typeof(obj) == "Instance" then
-		local orig = obj:GetAttribute("OriginalName")
-		if typeof(orig) == "string" and orig ~= "" then
-			local cleaned = canonicalFruitName(orig)
-			if cleaned ~= "" then return cleaned end
-		end
-		return canonicalFruitName(obj.Name)
-	end
-	return canonicalFruitName(obj)
-end
-
 local function getTargetPart(obj)
 	if not obj or not obj.Parent then return nil end
 	if obj:IsA("BasePart") then
@@ -323,99 +357,99 @@ local function getTargetPart(obj)
 	return nil
 end
 
-local LOCATION_BLACKLIST = {
-	"dressrosa", "ghostship", "ghost ship", "colosseum", "cafe", "kingdom",
-	"green zone", "factory", "graveyard", "snow mountain", "hot and cold",
-	"cursed ship", "ice castle", "forgotten island", "dark arena",
-	"port town", "hydra", "great tree", "floating turtle", "turtle",
-	"mansion", "castle", "haunted", "treats", "tiki", "starter",
-	"jungle", "pirate", "desert", "frozen", "marine", "skylands",
-	"prison", "magma", "underwater", "fountain", "swan", "sea",
-}
-
-local function isLocationOrMapName(name)
-	local lower = string.lower(tostring(name or ""))
-	if lower == "" then return true end
-	if lower:find("dealer", 1, true)
-		or lower:find("gacha", 1, true)
-		or lower:find("shop", 1, true)
-		or lower:find("npc", 1, true)
-		or lower:find("quest", 1, true)
-		or lower:find("remover", 1, true)
-		or lower:find("blossom", 1, true)
-		or lower:find("tree", 1, true)
-		or lower:find("island", 1, true)
-		or lower:find("map", 1, true)
-		or lower:find("location", 1, true)
-		or lower:find("raid", 1, true)
-		or lower:find("core", 1, true)
-	then
-		return true
-	end
-
-	for _, locWord in ipairs(LOCATION_BLACKLIST) do
-		if lower == locWord or lower:find(locWord, 1, true) then
-			return true
-		end
-	end
-
-	return false
-end
-
-local function isInsideMapOrPlayer(obj)
-	local ancestor = obj.Parent
-	while ancestor and ancestor ~= Workspace do
-		if ancestor.Name == "Map"
-			or ancestor.Name == "_WorldOrigin"
-			or ancestor:IsA("Backpack")
-			or (ancestor:IsA("Model") and Players:GetPlayerFromCharacter(ancestor))
-		then
-			return true
-		end
-		ancestor = ancestor.Parent
-	end
-	return false
-end
-
--- Поиск реальных фруктов в мире (Tool, Model, BasePart-спавны), без мусора карты/NPC/игроков
-local function isFruitInstance(obj)
+-- ==================== ПОИСК ФРУКТОВ В СТИЛЕ DEVESP ====================
+local function isDevFruit(obj)
 	if not obj or not obj.Parent then return false end
-	if isLocationOrMapName(obj.Name) then return false end
-	if isInsideMapOrPlayer(obj) then return false end
-	if obj:FindFirstChildOfClass("Humanoid") then return false end
-	if obj:IsA("Model") and Players:GetPlayerFromCharacter(obj) then return false end
+	if obj == LocalPlayer.Character or obj:FindFirstChildOfClass("Humanoid") then return false end
+	local nameLower = string.lower(tostring(obj.Name))
+	if not nameLower:find("fruit", 1, true) then return false end
+	return getTargetPart(obj) ~= nil
+end
 
-	local lower = string.lower(obj.Name)
-	local hasOrig = obj:GetAttribute("OriginalName") ~= nil
-	local hasEat = obj:FindFirstChild("EatRemote", true) ~= nil
-	local hasHandle = obj:FindFirstChild("Handle") ~= nil or obj:FindFirstChild("Handle", true) ~= nil
-
-	if obj:IsA("Tool") then
-		local tipLower = string.lower(tostring(obj.ToolTip or ""))
-		local okTool = hasEat
-			or obj:FindFirstChild("Fruit", true) ~= nil
-			or tipLower:find("fruit", 1, true) ~= nil
-			or lower:find("fruit", 1, true) ~= nil
-			or hasOrig
-		return okTool and getTargetPart(obj) ~= nil
+local function getDevFruitPart(obj)
+	if not obj or not obj.Parent then return nil end
+	local handle = obj:FindFirstChild("Handle")
+	if handle and handle:IsA("BasePart") then
+		return handle
 	end
+	return getTargetPart(obj)
+end
 
-	if obj:IsA("Model") then
-		local okModel = hasEat
-			or hasOrig
-			or lower:find("fruit", 1, true) ~= nil
-			or (hasHandle and obj:FindFirstChildOfClass("TouchTransmitter", true) ~= nil)
-		return okModel and getTargetPart(obj) ~= nil
-	end
+local function scanDevFruitsNow()
+	local _, hrp = getCharacterParts()
+	local hrpPos = hrp and hrp.Position or nil
 
-	if obj:IsA("BasePart") then
-		if lower:find("fruit", 1, true) or hasOrig then
-			return true
+	local nextMap = {}
+	local nextKeys = {}
+
+	for _, obj in ipairs(Workspace:GetChildren()) do
+		if isDevFruit(obj) then
+			local part = getDevFruitPart(obj)
+			if part then
+				local key = tostring(obj:GetDebugId())
+				local dist = hrpPos and (part.Position - hrpPos).Magnitude or 0
+				nextMap[key] = {
+					key = key,
+					name = obj.Name,
+					instance = obj,
+					part = part,
+					lastDist = dist,
+				}
+				table.insert(nextKeys, key)
+			end
 		end
 	end
 
-	return false
+	table.sort(nextKeys, function(a, b)
+		return (nextMap[a] and nextMap[a].lastDist or 0) < (nextMap[b] and nextMap[b].lastDist or 0)
+	end)
+
+	State.ActiveFruits = nextMap
+	State.SortedFruitNames = nextKeys
+	State.LastScanTime = os.clock()
+	State.PendingRescanAt = nil
+
+	if State.SelectedFruit and not State.ActiveFruits[State.SelectedFruit] then
+		State.SelectedFruit = nil
+		if State.FlyingToFruit and not Config.AutoNearestFruit then
+			stopFlight()
+		end
+	end
+
+	return nextMap, nextKeys
 end
+
+local function getNearestFruitEntry()
+	local bestKey, bestInfo = nil, nil
+	for key, info in pairs(State.ActiveFruits) do
+		if info.part and info.part.Parent and isDevFruit(info.instance) then
+			if not bestInfo or info.lastDist < bestInfo.lastDist then
+				bestKey = key
+				bestInfo = info
+			end
+		end
+	end
+	return bestKey, bestInfo
+end
+
+local function scheduleRescan(delaySec)
+	local targetTime = os.clock() + (delaySec or 0.15)
+	if not State.PendingRescanAt or targetTime < State.PendingRescanAt then
+		State.PendingRescanAt = targetTime
+	end
+end
+
+Workspace.ChildAdded:Connect(function(child)
+	if child and isDevFruit(child) then
+		scheduleRescan(0.05)
+	end
+end)
+
+Workspace.ChildRemoved:Connect(function(child)
+	if child and string.lower(tostring(child.Name)):find("fruit", 1, true) then
+		scheduleRescan(0.1)
+	end
+end)
 
 local function flyToPosition(targetPos, offsetVec, forceRestart, onDone)
 	local _, hrp, hum = getCharacterParts()
@@ -657,11 +691,11 @@ local function getFruitStoreKey(item)
 	if typeof(orig) == "string" and orig ~= "" then
 		return orig
 	end
-	local clean = canonicalFruitName(item.Name)
-	if clean ~= "" then
+	local clean = tostring(item.Name):gsub("^%s+", ""):gsub("%s+$", "")
+	if clean ~= "" and not string.lower(clean):find("fruit", 1, true) then
 		return clean .. " Fruit"
 	end
-	return item.Name
+	return clean
 end
 
 local function storeOwnedFruitsNow()
@@ -686,7 +720,7 @@ local function storeOwnedFruitsNow()
 	State.IsStoringFruits = false
 end
 
--- ==================== СТОК ФРУКТОВ (NORMAL & ADVANCE) ====================
+-- ==================== СТОК И ПОКУПКА ФРУКТОВ (NORMAL & ADVANCE) ====================
 local function formatCommaNumber(num)
 	local s = tostring(num or 0)
 	local k
@@ -694,6 +728,23 @@ local function formatCommaNumber(num)
 		s, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
 	until k == 0
 	return s
+end
+
+local function extractShopFruitKey(shopValue)
+	local s = tostring(shopValue or ""):gsub("^%s+", ""):gsub("%s+$", "")
+	local dashIdx = s:find("-", 1, true)
+	if dashIdx and dashIdx > 1 then
+		return s:sub(1, dashIdx - 1)
+	end
+	return s
+end
+
+local function setSelectedShopFruit(value)
+	if type(value) ~= "string" or value == "" then return end
+	Config.SelectedShopFruit = value
+	getgenv().SelectFruit = value
+	State.ShopStatusText = "Выбран: " .. value
+	saveConfig()
 end
 
 local function fetchStockSection(headerTitle, isAdvanced)
@@ -740,6 +791,46 @@ local function refreshFruitStockNow()
 	end)
 	State.IsRefreshingStock = false
 	return State.StockText
+end
+
+local function buySelectedShopFruitNow()
+	if State.IsBuyingFruit then
+		return false, "Покупка уже выполняется..."
+	end
+	State.IsBuyingFruit = true
+
+	local selected = tostring(getgenv().SelectFruit or Config.SelectedShopFruit or "")
+	if selected == "" then
+		selected = SHOP_FRUITS[1]
+		setSelectedShopFruit(selected)
+	end
+
+	local fruitKey = extractShopFruitKey(selected)
+	local commF = getCommF()
+	if not commF then
+		State.IsBuyingFruit = false
+		local msg = "Ошибка: CommF_ не найден"
+		State.ShopStatusText = msg
+		return false, msg
+	end
+
+	local ok = safeCall(function()
+		return commF:InvokeServer("BuyFruit", fruitKey)
+	end)
+
+	State.IsBuyingFruit = false
+	if ok then
+		local msg = string.format("Запрос покупки %s отправлен", fruitKey)
+		State.ShopStatusText = msg
+		if Config.AutoStoreFruit then
+			task.delay(0.4, storeOwnedFruitsNow)
+		end
+		return true, msg
+	else
+		local msg = string.format("Не удалось купить %s", fruitKey)
+		State.ShopStatusText = msg
+		return false, msg
+	end
 end
 
 -- ==================== ВЫБОР СТИЛЯ БОЯ И ОРУЖИЯ ====================
@@ -963,99 +1054,6 @@ local function equipWeaponByType(char, weaponType, force)
 	return current
 end
 
--- ==================== СКАНИРОВАНИЕ ФРУКТОВ ====================
-local function registerFruit(obj, nextMap, hrpPos)
-	if not isFruitInstance(obj) then return end
-	local part = getTargetPart(obj)
-	local cleanName = getFruitDisplayName(obj)
-	if not part or cleanName == "" or isLocationOrMapName(cleanName) then return end
-
-	local dist = hrpPos and (part.Position - hrpPos).Magnitude or 0
-	local existing = nextMap[cleanName]
-	if not existing or dist < existing.lastDist then
-		nextMap[cleanName] = {
-			instance = obj,
-			part = part,
-			lastDist = dist,
-			id = tostring(obj:GetDebugId()),
-		}
-	end
-end
-
-local function collectFromContainer(container, nextMap, hrpPos, depth)
-	if not container or depth > 3 then return end
-	for _, child in ipairs(container:GetChildren()) do
-		registerFruit(child, nextMap, hrpPos)
-		if (child:IsA("Folder") or child:IsA("Model")) and not isInsideMapOrPlayer(child) then
-			collectFromContainer(child, nextMap, hrpPos, depth + 1)
-		end
-	end
-end
-
-local function getNearestFruitEntry()
-	local bestName, bestInfo = nil, nil
-	for name, info in pairs(State.ActiveFruits) do
-		if info.part and info.part.Parent and isFruitInstance(info.instance) then
-			if not bestInfo or info.lastDist < bestInfo.lastDist then
-				bestName = name
-				bestInfo = info
-			end
-		end
-	end
-	return bestName, bestInfo
-end
-
-local function scanFruitsNow()
-	local _, hrp = getCharacterParts()
-	local hrpPos = hrp and hrp.Position or nil
-
-	local nextMap = {}
-	local nextNames = {}
-
-	collectFromContainer(Workspace, nextMap, hrpPos, 1)
-
-	for name in pairs(nextMap) do
-		table.insert(nextNames, name)
-	end
-	table.sort(nextNames)
-
-	State.ActiveFruits = nextMap
-	State.SortedFruitNames = nextNames
-	State.LastScanTime = os.clock()
-	State.PendingRescanAt = nil
-
-	if State.SelectedFruit and not State.ActiveFruits[State.SelectedFruit] then
-		State.SelectedFruit = nil
-		if State.FlyingToFruit and not Config.AutoNearestFruit then
-			stopFlight()
-		end
-	end
-
-	return nextMap, nextNames
-end
-
-local function scheduleRescan(delaySec)
-	local targetTime = os.clock() + (delaySec or 0.15)
-	if not State.PendingRescanAt or targetTime < State.PendingRescanAt then
-		State.PendingRescanAt = targetTime
-	end
-end
-
-Workspace.DescendantAdded:Connect(function(desc)
-	if desc and not isInsideMapOrPlayer(desc) and (desc:IsA("Tool") or desc:IsA("Model") or desc:IsA("BasePart")) then
-		local lower = string.lower(desc.Name)
-		if lower:find("fruit", 1, true) or desc:GetAttribute("OriginalName") ~= nil or desc.Name == "Handle" then
-			scheduleRescan(0.1)
-		end
-	end
-end)
-
-Workspace.ChildRemoved:Connect(function(child)
-	if child then
-		scheduleRescan(0.15)
-	end
-end)
-
 -- ==================== ПОИСК И АВТОФАРМ ФАБРИКИ ====================
 local function findCorePartInRoot(root)
 	if not root then return nil end
@@ -1148,8 +1146,10 @@ local function getFactoryGoalPos(target)
 	return nil
 end
 
--- ==================== ESP (FRUITS, LOCATIONS, ADVANCED DEALER) ====================
-local function clearGuiMap(mapTbl, pGui, guiName)
+-- ==================== ОРГАНИЗОВАННЫЙ ESP МОДУЛЬ ====================
+local ESPModule = {}
+
+function ESPModule.clearMap(mapTbl, pGui, guiName)
 	for key, gui in pairs(mapTbl) do
 		safeCall(function() gui:Destroy() end)
 		mapTbl[key] = nil
@@ -1163,13 +1163,14 @@ local function clearGuiMap(mapTbl, pGui, guiName)
 	end
 end
 
-local function createBillboard(adornee, text, color, sizeVec, pGui, guiName)
+function ESPModule.createBillboard(adornee, text, color, sizeVec, pGui, guiName)
 	if not adornee or not adornee.Parent or not pGui then return nil end
+
 	local bg = Instance.new("BillboardGui")
 	bg.Name = guiName
 	bg.Adornee = adornee
-	bg.Size = sizeVec or UDim2.new(0, 190, 0, 42)
-	bg.StudsOffset = Vector3.new(0, 2.5, 0)
+	bg.Size = sizeVec or UDim2.new(0, 195, 0, 42)
+	bg.StudsOffset = Vector3.new(0, 2.2, 0)
 	bg.AlwaysOnTop = true
 	bg.Enabled = true
 	bg.LightInfluence = 0
@@ -1192,9 +1193,9 @@ local function createBillboard(adornee, text, color, sizeVec, pGui, guiName)
 	lbl.Text = text
 	lbl.TextColor3 = color
 	lbl.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-	lbl.TextStrokeTransparency = 0
-	lbl.Font = Enum.Font.GothamBold
-	lbl.TextSize = 14
+	lbl.TextStrokeTransparency = 0.25
+	lbl.Font = Enum.Font.Code
+	lbl.TextSize = 13
 	lbl.TextWrapped = true
 	lbl.Parent = pill
 
@@ -1202,10 +1203,10 @@ local function createBillboard(adornee, text, color, sizeVec, pGui, guiName)
 	return bg
 end
 
-local function upsertBillboard(mapTbl, key, adornee, text, color, sizeVec, pGui, guiName)
+function ESPModule.upsert(mapTbl, key, adornee, text, color, sizeVec, pGui, guiName)
 	local existing = mapTbl[key]
 	if not existing or not existing.Parent then
-		mapTbl[key] = createBillboard(adornee, text, color, sizeVec, pGui, guiName)
+		mapTbl[key] = ESPModule.createBillboard(adornee, text, color, sizeVec, pGui, guiName)
 	else
 		existing.Enabled = true
 		if existing.Adornee ~= adornee then
@@ -1222,61 +1223,99 @@ local function upsertBillboard(mapTbl, key, adornee, text, color, sizeVec, pGui,
 	end
 end
 
-local function syncFruitESP(pGui)
+function ESPModule.syncFruits(pGui)
 	if not pGui or not pGui.Parent then return end
 	if not Config.FruitESP then
-		clearGuiMap(State.FruitESPGuis, pGui, "FruitESP_Billboard")
+		ESPModule.clearMap(State.FruitESPGuis, pGui, "FruitESP_Billboard")
 		return
 	end
 
 	local char = LocalPlayer.Character
-	local anchor = getAnchorPos(char)
-	local validIds = {}
+	local head = char and char:FindFirstChild("Head")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local anchorPos = (head and head:IsA("BasePart") and head.Position)
+		or (hrp and hrp:IsA("BasePart") and hrp.Position)
+		or getAnchorPos(char)
 
-	for name, info in pairs(State.ActiveFruits) do
-		if info.instance and info.instance.Parent and isFruitInstance(info.instance) then
-			local part = info.part
-			if not part or not part.Parent then
-				part = getTargetPart(info.instance)
-				info.part = part
-			end
+	local validKeys = {}
 
-			if part and part.Parent and not isInsideMapOrPlayer(part) then
-				local key = info.id or name
-				validIds[key] = true
-				local meters = anchor and formatMeters((anchor - part.Position).Magnitude) or formatMeters(info.lastDist or 0)
-				local isSelected = (State.SelectedFruit == name)
-				local txt = string.format("[%s]\n%d M", name, meters)
-				local accent = isSelected and Color3.fromRGB(80, 255, 175) or Color3.fromRGB(255, 225, 70)
-				upsertBillboard(State.FruitESPGuis, key, part, txt, accent, UDim2.new(0, 195, 0, 42), pGui, "FruitESP_Billboard")
+	for _, obj in ipairs(Workspace:GetChildren()) do
+		if isDevFruit(obj) then
+			local part = getDevFruitPart(obj)
+			if part then
+				local key = tostring(obj:GetDebugId())
+				validKeys[key] = true
+				local meters = anchorPos and formatMeters((anchorPos - part.Position).Magnitude) or 0
+				local isSelected = (State.SelectedFruit == key)
+				local txt = string.format("[%s]\n%d M", obj.Name, meters)
+				local accent = isSelected and Color3.fromRGB(80, 255, 175) or Color3.fromRGB(255, 255, 255)
+				ESPModule.upsert(State.FruitESPGuis, key, part, txt, accent, UDim2.new(0, 200, 0, 38), pGui, "FruitESP_Billboard")
 			end
 		end
 	end
 
 	for key, gui in pairs(State.FruitESPGuis) do
-		if not validIds[key] then
+		if not validKeys[key] then
 			safeCall(function() gui:Destroy() end)
 			State.FruitESPGuis[key] = nil
 		end
 	end
 end
 
-local function syncLocationESP(pGui)
+function ESPModule.syncGears(pGui)
+	if not pGui or not pGui.Parent then return end
+	if not Config.GearESP then
+		ESPModule.clearMap(State.GearESPGuis, pGui, "GearESP_Billboard")
+		return
+	end
+
+	local mapFolder = Workspace:FindFirstChild("Map")
+	local mysticIsland = mapFolder and mapFolder:FindFirstChild("MysticIsland")
+	if not mysticIsland then
+		ESPModule.clearMap(State.GearESPGuis, pGui, "GearESP_Billboard")
+		return
+	end
+
+	local anchor = getAnchorPos(LocalPlayer.Character)
+	local validIds = {}
+
+	for _, desc in ipairs(mysticIsland:GetDescendants()) do
+		local dLower = string.lower(desc.Name)
+		if dLower:find("gear", 1, true) then
+			local part = getTargetPart(desc)
+			if part and part.Parent then
+				local key = tostring(part:GetDebugId())
+				validIds[key] = true
+				local meters = anchor and formatMeters((anchor - part.Position).Magnitude) or 0
+				local txt = string.format("[%s]\n%d M", desc.Name, meters)
+				ESPModule.upsert(State.GearESPGuis, key, part, txt, Color3.fromRGB(255, 180, 70), UDim2.new(0, 190, 0, 40), pGui, "GearESP_Billboard")
+			end
+		end
+	end
+
+	for key, gui in pairs(State.GearESPGuis) do
+		if not validIds[key] then
+			safeCall(function() gui:Destroy() end)
+			State.GearESPGuis[key] = nil
+		end
+	end
+end
+
+function ESPModule.syncLocations(pGui)
 	if not pGui or not pGui.Parent then return end
 	if not Config.LocationESP then
-		clearGuiMap(State.LocationESPGuis, pGui, "LocationESP_Billboard")
+		ESPModule.clearMap(State.LocationESPGuis, pGui, "LocationESP_Billboard")
 		return
 	end
 
 	local worldOrigin = Workspace:FindFirstChild("_WorldOrigin")
 	local locFolder = worldOrigin and worldOrigin:FindFirstChild("Locations")
 	if not locFolder then
-		clearGuiMap(State.LocationESPGuis, pGui, "LocationESP_Billboard")
+		ESPModule.clearMap(State.LocationESPGuis, pGui, "LocationESP_Billboard")
 		return
 	end
 
-	local char = LocalPlayer.Character
-	local anchor = getAnchorPos(char)
+	local anchor = getAnchorPos(LocalPlayer.Character)
 	local validIds = {}
 
 	for _, loc in ipairs(locFolder:GetChildren()) do
@@ -1285,7 +1324,7 @@ local function syncLocationESP(pGui)
 			validIds[key] = true
 			local meters = anchor and formatMeters((anchor - loc.Position).Magnitude) or 0
 			local txt = string.format("[%s]\n%d M", loc.Name, meters)
-			upsertBillboard(State.LocationESPGuis, key, loc, txt, Color3.fromRGB(98, 252, 252), UDim2.new(0, 185, 0, 40), pGui, "LocationESP_Billboard")
+			ESPModule.upsert(State.LocationESPGuis, key, loc, txt, Color3.fromRGB(98, 252, 252), UDim2.new(0, 185, 0, 40), pGui, "LocationESP_Billboard")
 		end
 	end
 
@@ -1297,21 +1336,20 @@ local function syncLocationESP(pGui)
 	end
 end
 
-local function syncDealerESP(pGui)
+function ESPModule.syncDealers(pGui)
 	if not pGui or not pGui.Parent then return end
 	if not Config.DealerESP then
-		clearGuiMap(State.DealerESPGuis, pGui, "DealerESP_Billboard")
+		ESPModule.clearMap(State.DealerESPGuis, pGui, "DealerESP_Billboard")
 		return
 	end
 
 	local npcsFolder = ReplicatedStorage:FindFirstChild("NPCs")
 	if not npcsFolder then
-		clearGuiMap(State.DealerESPGuis, pGui, "DealerESP_Billboard")
+		ESPModule.clearMap(State.DealerESPGuis, pGui, "DealerESP_Billboard")
 		return
 	end
 
-	local char = LocalPlayer.Character
-	local anchor = getAnchorPos(char)
+	local anchor = getAnchorPos(LocalPlayer.Character)
 	local validIds = {}
 
 	for _, child in ipairs(npcsFolder:GetChildren()) do
@@ -1322,7 +1360,7 @@ local function syncDealerESP(pGui)
 				validIds[key] = true
 				local meters = anchor and formatMeters((anchor - hrp.Position).Magnitude) or 0
 				local txt = string.format("[%s]\n%d M", child.Name, meters)
-				upsertBillboard(State.DealerESPGuis, key, hrp, txt, Color3.fromRGB(80, 245, 245), UDim2.new(0, 210, 0, 42), pGui, "DealerESP_Billboard")
+				ESPModule.upsert(State.DealerESPGuis, key, hrp, txt, Color3.fromRGB(80, 245, 245), UDim2.new(0, 210, 0, 42), pGui, "DealerESP_Billboard")
 			end
 		end
 	end
@@ -1333,6 +1371,13 @@ local function syncDealerESP(pGui)
 			State.DealerESPGuis[key] = nil
 		end
 	end
+end
+
+function ESPModule.syncAll(pGui)
+	ESPModule.syncFruits(pGui)
+	ESPModule.syncGears(pGui)
+	ESPModule.syncLocations(pGui)
+	ESPModule.syncDealers(pGui)
 end
 
 -- ==================== КАМЕРА, ФАБРИКА И FAST ATTACK ====================
@@ -1682,9 +1727,10 @@ local function createTabbedUI()
 	local pGui = LocalPlayer:WaitForChild("PlayerGui")
 	local old = pGui:FindFirstChild("FruitCombatTabbedMenu")
 	if old then safeCall(function() old:Destroy() end) end
-	clearGuiMap(State.FruitESPGuis, pGui, "FruitESP_Billboard")
-	clearGuiMap(State.LocationESPGuis, pGui, "LocationESP_Billboard")
-	clearGuiMap(State.DealerESPGuis, pGui, "DealerESP_Billboard")
+	ESPModule.clearMap(State.FruitESPGuis, pGui, "FruitESP_Billboard")
+	ESPModule.clearMap(State.GearESPGuis, pGui, "GearESP_Billboard")
+	ESPModule.clearMap(State.LocationESPGuis, pGui, "LocationESP_Billboard")
+	ESPModule.clearMap(State.DealerESPGuis, pGui, "DealerESP_Billboard")
 
 	local screenGui = Instance.new("ScreenGui")
 	screenGui.Name = "FruitCombatTabbedMenu"
@@ -1957,7 +2003,7 @@ local function createTabbedUI()
 	fruitEspBtn.MouseButton1Click:Connect(function()
 		Config.FruitESP = not Config.FruitESP
 		refreshFruitEspBtn()
-		syncFruitESP(pGui)
+		ESPModule.syncFruits(pGui)
 		saveConfig()
 	end)
 
@@ -2012,24 +2058,26 @@ local function createTabbedUI()
 			return
 		end
 
-		statusLabel.Text = string.format("Фруктов: %d | Выбор: %s", #State.SortedFruitNames, State.SelectedFruit or (Config.AutoNearestFruit and "ближ." or "нет"))
+		local selInfo = State.SelectedFruit and State.ActiveFruits[State.SelectedFruit]
+		statusLabel.Text = string.format("Фруктов: %d | Выбор: %s", #State.SortedFruitNames, (selInfo and selInfo.name) or (Config.AutoNearestFruit and "ближ." or "нет"))
 
-		for i, name in ipairs(State.SortedFruitNames) do
-			local info = State.ActiveFruits[name]
+		for i, key in ipairs(State.SortedFruitNames) do
+			local info = State.ActiveFruits[key]
+			local displayName = (info and info.name) or key
 			local btn = Instance.new("TextButton")
 			btn.Size = UDim2.new(1, -8, 0, 28)
 			btn.LayoutOrder = i
 			btn.Font = Enum.Font.Gotham
 			btn.TextSize = 11
 			btn.TextColor3 = Color3.fromRGB(240, 240, 240)
-			btn.BackgroundColor3 = (State.SelectedFruit == name) and Color3.fromRGB(70, 115, 200) or Color3.fromRGB(30, 34, 42)
-			btn.Text = string.format("%s (%.0fm)", name, info and info.lastDist or 0)
+			btn.BackgroundColor3 = (State.SelectedFruit == key) and Color3.fromRGB(70, 115, 200) or Color3.fromRGB(30, 34, 42)
+			btn.Text = string.format("%s (%.0fm)", displayName, info and info.lastDist or 0)
 			btn.Parent = scroll
 			Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
-			fruitButtons[name] = btn
+			fruitButtons[key] = btn
 
 			btn.MouseButton1Click:Connect(function()
-				State.SelectedFruit = name
+				State.SelectedFruit = key
 				if Config.AutoNearestFruit then
 					Config.AutoNearestFruit = false
 					refreshAutoNearestBtn()
@@ -2037,7 +2085,7 @@ local function createTabbedUI()
 				end
 				lastRenderedSig = ""
 				refreshFruitButtons()
-				syncFruitESP(pGui)
+				ESPModule.syncFruits(pGui)
 			end)
 		end
 
@@ -2062,7 +2110,7 @@ local function createTabbedUI()
 		end)
 	end
 
-	local function beginFlightToFruitEntry(name, entry, strictTarget)
+	local function beginFlightToFruitEntry(key, entry, strictTarget)
 		if not entry or not entry.part or not entry.part.Parent then return end
 		State.FlightToken += 1
 		local token = State.FlightToken
@@ -2091,12 +2139,12 @@ local function createTabbedUI()
 				return
 			end
 
-			local currentEntry = State.ActiveFruits[name] or entry
-			if not currentEntry or not currentEntry.part or not currentEntry.part.Parent or not isFruitInstance(currentEntry.instance) then
+			local currentEntry = State.ActiveFruits[key] or entry
+			if not currentEntry or not currentEntry.part or not currentEntry.part.Parent or not isDevFruit(currentEntry.instance) then
 				if not strictTarget and Config.AutoNearestFruit then
-					local nearName, nearEntry = getNearestFruitEntry()
-					if nearName and nearEntry then
-						beginFlightToFruitEntry(nearName, nearEntry, false)
+					local nearKey, nearEntry = getNearestFruitEntry()
+					if nearKey and nearEntry then
+						beginFlightToFruitEntry(nearKey, nearEntry, false)
 						return
 					end
 				end
@@ -2137,7 +2185,7 @@ local function createTabbedUI()
 	end)
 
 	flyBtn.MouseButton1Click:Connect(function()
-		scanFruitsNow()
+		scanDevFruitsNow()
 		refreshFruitButtons()
 		if State.SelectedFruit then
 			local chosenEntry = State.ActiveFruits[State.SelectedFruit]
@@ -2149,9 +2197,9 @@ local function createTabbedUI()
 			return
 		end
 
-		local nearName, nearEntry = getNearestFruitEntry()
-		if nearName and nearEntry then
-			beginFlightToFruitEntry(nearName, nearEntry, false)
+		local nearKey, nearEntry = getNearestFruitEntry()
+		if nearKey and nearEntry then
+			beginFlightToFruitEntry(nearKey, nearEntry, false)
 		else
 			Config.AutoNearestFruit = true
 			refreshAutoNearestBtn()
@@ -2202,7 +2250,7 @@ local function createTabbedUI()
 
 	local locEspBtn = Instance.new("TextButton")
 	locEspBtn.Size = UDim2.new(0.49, -2, 0, 28)
-	locEspBtn.Position = UDim2.new(0, 0, 0, 176)
+	locEspBtn.Position = UDim2.new(0, 0, 0, 174)
 	locEspBtn.Font = Enum.Font.GothamSemibold
 	locEspBtn.TextSize = 11
 	locEspBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -2211,12 +2259,21 @@ local function createTabbedUI()
 
 	local dealerEspBtn = Instance.new("TextButton")
 	dealerEspBtn.Size = UDim2.new(0.49, -2, 0, 28)
-	dealerEspBtn.Position = UDim2.new(0.51, 2, 0, 176)
+	dealerEspBtn.Position = UDim2.new(0.51, 2, 0, 174)
 	dealerEspBtn.Font = Enum.Font.GothamSemibold
 	dealerEspBtn.TextSize = 11
 	dealerEspBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	dealerEspBtn.Parent = combatPage
 	Instance.new("UICorner", dealerEspBtn).CornerRadius = UDim.new(0, 6)
+
+	local gearEspBtn = Instance.new("TextButton")
+	gearEspBtn.Size = UDim2.new(1, 0, 0, 26)
+	gearEspBtn.Position = UDim2.new(0, 0, 0, 206)
+	gearEspBtn.Font = Enum.Font.GothamSemibold
+	gearEspBtn.TextSize = 11
+	gearEspBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	gearEspBtn.Parent = combatPage
+	Instance.new("UICorner", gearEspBtn).CornerRadius = UDim.new(0, 6)
 
 	local function refreshExtraEspBtns()
 		locEspBtn.BackgroundColor3 = Config.LocationESP and Color3.fromRGB(58, 105, 190) or Color3.fromRGB(40, 44, 54)
@@ -2224,32 +2281,42 @@ local function createTabbedUI()
 
 		dealerEspBtn.BackgroundColor3 = Config.DealerESP and Color3.fromRGB(58, 105, 190) or Color3.fromRGB(40, 44, 54)
 		dealerEspBtn.Text = "Adv Dealer ESP: " .. (Config.DealerESP and "ON" or "OFF")
+
+		gearEspBtn.BackgroundColor3 = Config.GearESP and Color3.fromRGB(58, 105, 190) or Color3.fromRGB(40, 44, 54)
+		gearEspBtn.Text = "Esp Gear: " .. (Config.GearESP and "ON" or "OFF")
 	end
 	refreshExtraEspBtns()
 
 	locEspBtn.MouseButton1Click:Connect(function()
 		Config.LocationESP = not Config.LocationESP
 		refreshExtraEspBtns()
-		syncLocationESP(pGui)
+		ESPModule.syncLocations(pGui)
 		saveConfig()
 	end)
 
 	dealerEspBtn.MouseButton1Click:Connect(function()
 		Config.DealerESP = not Config.DealerESP
 		refreshExtraEspBtns()
-		syncDealerESP(pGui)
+		ESPModule.syncDealers(pGui)
+		saveConfig()
+	end)
+
+	gearEspBtn.MouseButton1Click:Connect(function()
+		Config.GearESP = not Config.GearESP
+		refreshExtraEspBtns()
+		ESPModule.syncGears(pGui)
 		saveConfig()
 	end)
 
 	local combatNote = Instance.new("TextLabel")
-	combatNote.Size = UDim2.new(1, 0, 0, 48)
-	combatNote.Position = UDim2.new(0, 0, 0, 212)
+	combatNote.Size = UDim2.new(1, 0, 0, 42)
+	combatNote.Position = UDim2.new(0, 0, 0, 238)
 	combatNote.BackgroundColor3 = Color3.fromRGB(26, 29, 36)
 	combatNote.TextColor3 = Color3.fromRGB(165, 175, 190)
 	combatNote.Font = Enum.Font.Gotham
 	combatNote.TextSize = 11
 	combatNote.TextWrapped = true
-	combatNote.Text = "FastAttack обновлён под GetServerTimeNow + XOR seed-токен для Melee и Sword."
+	combatNote.Text = "Все ESP (Fruits, Gear, Locations, Dealers) собраны в ESPModule."
 	combatNote.Parent = combatPage
 	Instance.new("UICorner", combatNote).CornerRadius = UDim.new(0, 6)
 
@@ -2351,7 +2418,7 @@ local function createTabbedUI()
 	factoryNote.Font = Enum.Font.Gotham
 	factoryNote.TextSize = 11
 	factoryNote.TextWrapped = true
-	factoryNote.Text = "На «Бой» берёт именно стиль боя, летит к фабрике, а при появлении фрукта летит за ним и возвращается."
+	factoryNote.Text = "На «Бой» берёт стиль боя, летит к фабрике, а при появлении фрукта летит за ним и возвращается."
 	factoryNote.Parent = factoryPage
 	Instance.new("UICorner", factoryNote).CornerRadius = UDim.new(0, 6)
 
@@ -2485,21 +2552,157 @@ local function createTabbedUI()
 
 	refreshIslandList()
 
-	-- ==================== ВКЛАДКА STOCK ====================
+	-- ==================== ВКЛАДКА STOCK & SHOP ====================
+	local prevFruitBtn = Instance.new("TextButton")
+	prevFruitBtn.Size = UDim2.new(0.14, 0, 0, 28)
+	prevFruitBtn.Position = UDim2.new(0, 0, 0, 0)
+	prevFruitBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 50)
+	prevFruitBtn.Text = "<"
+	prevFruitBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	prevFruitBtn.Font = Enum.Font.GothamBold
+	prevFruitBtn.TextSize = 12
+	prevFruitBtn.Parent = stockPage
+	Instance.new("UICorner", prevFruitBtn).CornerRadius = UDim.new(0, 6)
+
+	local shopPickerBtn = Instance.new("TextButton")
+	shopPickerBtn.Size = UDim2.new(0.68, -6, 0, 28)
+	shopPickerBtn.Position = UDim2.new(0.15, 3, 0, 0)
+	shopPickerBtn.BackgroundColor3 = Color3.fromRGB(28, 32, 42)
+	shopPickerBtn.Text = "Fruit: " .. tostring(Config.SelectedShopFruit)
+	shopPickerBtn.TextColor3 = Color3.fromRGB(255, 225, 110)
+	shopPickerBtn.Font = Enum.Font.GothamSemibold
+	shopPickerBtn.TextSize = 11
+	shopPickerBtn.Parent = stockPage
+	Instance.new("UICorner", shopPickerBtn).CornerRadius = UDim.new(0, 6)
+
+	local nextFruitBtn = Instance.new("TextButton")
+	nextFruitBtn.Size = UDim2.new(0.14, 0, 0, 28)
+	nextFruitBtn.Position = UDim2.new(0.86, 0, 0, 0)
+	nextFruitBtn.BackgroundColor3 = Color3.fromRGB(36, 40, 50)
+	nextFruitBtn.Text = ">"
+	nextFruitBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	nextFruitBtn.Font = Enum.Font.GothamBold
+	nextFruitBtn.TextSize = 12
+	nextFruitBtn.Parent = stockPage
+	Instance.new("UICorner", nextFruitBtn).CornerRadius = UDim.new(0, 6)
+
+	local shopListFrame = Instance.new("ScrollingFrame")
+	shopListFrame.Size = UDim2.new(1, 0, 0, 128)
+	shopListFrame.Position = UDim2.new(0, 0, 0, 32)
+	shopListFrame.BackgroundColor3 = Color3.fromRGB(15, 17, 21)
+	shopListFrame.BorderSizePixel = 0
+	shopListFrame.ScrollBarThickness = 4
+	shopListFrame.CanvasSize = UDim2.new(0, 0, 0, #SHOP_FRUITS * 28 + 8)
+	shopListFrame.Visible = false
+	shopListFrame.ZIndex = 6
+	shopListFrame.Parent = stockPage
+	Instance.new("UICorner", shopListFrame).CornerRadius = UDim.new(0, 6)
+
+	local shopListLayout = Instance.new("UIListLayout")
+	shopListLayout.Padding = UDim.new(0, 3)
+	shopListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	shopListLayout.Parent = shopListFrame
+
+	local shopStatusLabel = Instance.new("TextLabel")
+	shopStatusLabel.Size = UDim2.new(1, 0, 0, 16)
+	shopStatusLabel.Position = UDim2.new(0, 0, 0, 31)
+	shopStatusLabel.BackgroundTransparency = 1
+	shopStatusLabel.Text = State.ShopStatusText
+	shopStatusLabel.TextColor3 = Color3.fromRGB(120, 220, 170)
+	shopStatusLabel.Font = Enum.Font.GothamSemibold
+	shopStatusLabel.TextSize = 11
+	shopStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+	shopStatusLabel.Parent = stockPage
+
+	local buyFruitBtn = Instance.new("TextButton")
+	buyFruitBtn.Size = UDim2.new(0.49, -2, 0, 28)
+	buyFruitBtn.Position = UDim2.new(0, 0, 0, 50)
+	buyFruitBtn.BackgroundColor3 = Color3.fromRGB(46, 139, 87)
+	buyFruitBtn.Text = "Купить фрукт"
+	buyFruitBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	buyFruitBtn.Font = Enum.Font.GothamBold
+	buyFruitBtn.TextSize = 11
+	buyFruitBtn.Parent = stockPage
+	Instance.new("UICorner", buyFruitBtn).CornerRadius = UDim.new(0, 6)
+
 	local refreshStockBtn = Instance.new("TextButton")
-	refreshStockBtn.Size = UDim2.new(1, 0, 0, 30)
-	refreshStockBtn.Position = UDim2.new(0, 0, 0, 0)
+	refreshStockBtn.Size = UDim2.new(0.49, -2, 0, 28)
+	refreshStockBtn.Position = UDim2.new(0.51, 2, 0, 50)
 	refreshStockBtn.BackgroundColor3 = Color3.fromRGB(65, 110, 195)
-	refreshStockBtn.Text = "Обновить сток фруктов"
+	refreshStockBtn.Text = "Обновить сток"
 	refreshStockBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 	refreshStockBtn.Font = Enum.Font.GothamBold
-	refreshStockBtn.TextSize = 12
+	refreshStockBtn.TextSize = 11
 	refreshStockBtn.Parent = stockPage
 	Instance.new("UICorner", refreshStockBtn).CornerRadius = UDim.new(0, 6)
 
+	local shopItemButtons = {}
+
+	local function getShopFruitIndex(val)
+		for idx, item in ipairs(SHOP_FRUITS) do
+			if item == val then
+				return idx
+			end
+		end
+		return 1
+	end
+
+	local function syncShopSelectionUI()
+		local cur = tostring(Config.SelectedShopFruit or SHOP_FRUITS[1])
+		shopPickerBtn.Text = "Fruit: " .. cur
+		shopStatusLabel.Text = State.ShopStatusText
+		for fruitName, itemBtn in pairs(shopItemButtons) do
+			if itemBtn and itemBtn.Parent then
+				itemBtn.BackgroundColor3 = (fruitName == cur) and Color3.fromRGB(70, 115, 200) or Color3.fromRGB(28, 32, 42)
+			end
+		end
+	end
+
+	for idx, fruitVal in ipairs(SHOP_FRUITS) do
+		local itemBtn = Instance.new("TextButton")
+		itemBtn.Size = UDim2.new(1, -8, 0, 24)
+		itemBtn.LayoutOrder = idx
+		itemBtn.Font = Enum.Font.Gotham
+		itemBtn.TextSize = 11
+		itemBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
+		itemBtn.BackgroundColor3 = (fruitVal == Config.SelectedShopFruit) and Color3.fromRGB(70, 115, 200) or Color3.fromRGB(28, 32, 42)
+		itemBtn.Text = fruitVal
+		itemBtn.ZIndex = 7
+		itemBtn.Parent = shopListFrame
+		Instance.new("UICorner", itemBtn).CornerRadius = UDim.new(0, 5)
+		shopItemButtons[fruitVal] = itemBtn
+
+		itemBtn.MouseButton1Click:Connect(function()
+			setSelectedShopFruit(fruitVal)
+			shopListFrame.Visible = false
+			syncShopSelectionUI()
+		end)
+	end
+	shopListFrame.CanvasSize = UDim2.new(0, 0, 0, shopListLayout.AbsoluteContentSize.Y + 8)
+
+	shopPickerBtn.MouseButton1Click:Connect(function()
+		shopListFrame.Visible = not shopListFrame.Visible
+	end)
+
+	prevFruitBtn.MouseButton1Click:Connect(function()
+		local idx = getShopFruitIndex(Config.SelectedShopFruit)
+		local prevIdx = (idx <= 1) and #SHOP_FRUITS or (idx - 1)
+		setSelectedShopFruit(SHOP_FRUITS[prevIdx])
+		syncShopSelectionUI()
+	end)
+
+	nextFruitBtn.MouseButton1Click:Connect(function()
+		local idx = getShopFruitIndex(Config.SelectedShopFruit)
+		local nextIdx = (idx >= #SHOP_FRUITS) and 1 or (idx + 1)
+		setSelectedShopFruit(SHOP_FRUITS[nextIdx])
+		syncShopSelectionUI()
+	end)
+
+	syncShopSelectionUI()
+
 	local stockScroll = Instance.new("ScrollingFrame")
-	stockScroll.Size = UDim2.new(1, 0, 1, -38)
-	stockScroll.Position = UDim2.new(0, 0, 0, 38)
+	stockScroll.Size = UDim2.new(1, 0, 1, -84)
+	stockScroll.Position = UDim2.new(0, 0, 0, 84)
 	stockScroll.BackgroundColor3 = Color3.fromRGB(15, 17, 21)
 	stockScroll.BorderSizePixel = 0
 	stockScroll.ScrollBarThickness = 5
@@ -2528,6 +2731,14 @@ local function createTabbedUI()
 		stockScroll.CanvasSize = UDim2.new(0, 0, 0, neededH + 16)
 	end
 
+	buyFruitBtn.MouseButton1Click:Connect(function()
+		shopStatusLabel.Text = "Покупаю " .. tostring(Config.SelectedShopFruit) .. "..."
+		task.spawn(function()
+			local _, msg = buySelectedShopFruitNow()
+			shopStatusLabel.Text = msg
+		end)
+	end)
+
 	refreshStockBtn.MouseButton1Click:Connect(function()
 		stockLabel.Text = "Обновление..."
 		task.spawn(function()
@@ -2543,23 +2754,23 @@ local function createTabbedUI()
 			local now = os.clock()
 
 			if State.PendingRescanAt and now >= State.PendingRescanAt then
-				scanFruitsNow()
+				scanDevFruitsNow()
 				refreshFruitButtons()
 			elseif now - State.LastScanTime >= Config.FruitScanInterval then
-				scanFruitsNow()
+				scanDevFruitsNow()
 				refreshFruitButtons()
 			end
 
 			if Config.AutoFactory and not State.FlyingToFruit and not State.FlyingToIsland then
-				local targetName, targetEntry = nil, nil
+				local targetKey, targetEntry = nil, nil
 				if State.SelectedFruit and State.ActiveFruits[State.SelectedFruit] then
-					targetName = State.SelectedFruit
+					targetKey = State.SelectedFruit
 					targetEntry = State.ActiveFruits[State.SelectedFruit]
 				elseif Config.AutoNearestFruit then
-					targetName, targetEntry = getNearestFruitEntry()
+					targetKey, targetEntry = getNearestFruitEntry()
 				end
-				if targetName and targetEntry then
-					beginFlightToFruitEntry(targetName, targetEntry, State.SelectedFruit == targetName and not Config.AutoNearestFruit)
+				if targetKey and targetEntry then
+					beginFlightToFruitEntry(targetKey, targetEntry, State.SelectedFruit == targetKey and not Config.AutoNearestFruit)
 				end
 			end
 
@@ -2615,33 +2826,33 @@ local function createTabbedUI()
 
 				local _, hrp = getCharacterParts()
 				if hrp then
-					for name, info in pairs(State.ActiveFruits) do
+					for key, info in pairs(State.ActiveFruits) do
 						if info.part and info.part.Parent then
 							local dist = (info.part.Position - hrp.Position).Magnitude
 							info.lastDist = dist
-							local btn = fruitButtons[name]
+							local btn = fruitButtons[key]
 							if btn and btn.Parent then
-								btn.Text = string.format("%s (%.0fm)", name, dist)
+								btn.Text = string.format("%s (%.0fm)", info.name or key, dist)
 							end
 						end
 					end
 
 					if State.SelectedFruit and State.ActiveFruits[State.SelectedFruit] then
-						local curDist = State.ActiveFruits[State.SelectedFruit].lastDist
-						distLabel.Text = string.format("Дистанция до %s: %.1f", State.SelectedFruit, curDist)
+						local sel = State.ActiveFruits[State.SelectedFruit]
+						distLabel.Text = string.format("Дистанция до %s: %.1f", sel.name or State.SelectedFruit, sel.lastDist)
 					else
-						local nearName, nearEntry = getNearestFruitEntry()
-						if nearName and nearEntry then
-							distLabel.Text = string.format("Ближайший %s: %.1f", nearName, nearEntry.lastDist)
+						local nearKey, nearEntry = getNearestFruitEntry()
+						if nearKey and nearEntry then
+							distLabel.Text = string.format("Ближайший %s: %.1f", nearEntry.name or nearKey, nearEntry.lastDist)
 						else
 							distLabel.Text = Config.AutoNearestFruit and "Дистанция: жду спавн..." or "Дистанция: —"
 						end
 					end
 
 					if Config.AutoNearestFruit and not State.SelectedFruit and not State.FlyingToFactory and not State.FlyingToIsland then
-						local nearName, nearEntry = getNearestFruitEntry()
-						if nearName and nearEntry and not State.FlyingToFruit then
-							beginFlightToFruitEntry(nearName, nearEntry, false)
+						local nearKey, nearEntry = getNearestFruitEntry()
+						if nearKey and nearEntry and not State.FlyingToFruit then
+							beginFlightToFruitEntry(nearKey, nearEntry, false)
 						end
 					end
 
@@ -2655,18 +2866,14 @@ local function createTabbedUI()
 					end
 				end
 
-				syncFruitESP(pGui)
-				syncLocationESP(pGui)
-				syncDealerESP(pGui)
+				ESPModule.syncAll(pGui)
 			end
 		end)
 	end)
 
-	scanFruitsNow()
+	scanDevFruitsNow()
 	refreshFruitButtons()
-	syncFruitESP(pGui)
-	syncLocationESP(pGui)
-	syncDealerESP(pGui)
+	ESPModule.syncAll(pGui)
 
 	task.spawn(function()
 		local txt = refreshFruitStockNow()
@@ -2679,3 +2886,34 @@ local function createTabbedUI()
 end
 
 createTabbedUI()
+-- ==================== ДОПОЛНИТЕЛЬНЫЕ ХЕЛПЕРЫ И ГОРЯЧИЕ КЛАВИШИ ====================
+getgenv().FruitCombat = getgenv().FruitCombat or {}
+getgenv().FruitCombat.StopFlight = stopFlight
+getgenv().FruitCombat.ScanFruits = scanDevFruitsNow
+getgenv().FruitCombat.RefreshStock = refreshFruitStockNow
+getgenv().FruitCombat.BuyFruit = buySelectedShopFruitNow
+getgenv().FruitCombat.StoreFruits = storeOwnedFruitsNow
+getgenv().FruitCombat.RebuildUI = createTabbedUI
+
+-- Быстрая пересборка меню по F8 (на случай, если UI пропал после респавна или смены локации)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == Enum.KeyCode.F8 then
+		saveConfig()
+		createTabbedUI()
+	elseif input.KeyCode == Enum.KeyCode.F9 then
+		stopFlight()
+	end
+end)
+
+-- Автоматически синхронизируем список островов и ESP при появлении персонажа
+LocalPlayer.CharacterAdded:Connect(function()
+	task.wait(0.5)
+	local pGui = LocalPlayer:FindFirstChild("PlayerGui")
+	if pGui then
+		scanDevFruitsNow()
+		ESPModule.syncAll(pGui)
+	end
+end)
+
+saveConfig()
