@@ -4,6 +4,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
 local Workspace = game:GetService("Workspace")
 
 local LocalPlayer = Players.LocalPlayer
@@ -83,6 +84,10 @@ local Config = {
 	FactoryWeaponType = "Melee",
 	SelectedFightingStyle = "Auto",
 	SelectedShopFruit = SHOP_FRUITS[1],
+	AutoJoinPirates = true,
+	AutoRejoinEnabled = true,
+	RejoinAfterMinutes = 120,
+	ScriptLoaderUrl = "https://raw.githubusercontent.com/Baconsans123/baconsansHUB-blox-fruits/main/baconsansHUB.lua",
 }
 
 local CONFIG_FILE = "FruitCombat_Config.json"
@@ -104,6 +109,10 @@ local SAVABLE_KEYS = {
 	"FactoryWeaponType",
 	"SelectedFightingStyle",
 	"SelectedShopFruit",
+	"AutoJoinPirates",
+	"AutoRejoinEnabled",
+	"RejoinAfterMinutes",
+	"ScriptLoaderUrl",
 }
 
 local function safeCall(fn, ...)
@@ -158,6 +167,72 @@ end
 loadConfig()
 getgenv().SelectFruit = Config.SelectedShopFruit
 
+-- ==================== АВТОВЫБОР КОМАНДЫ (PIRATES) ====================
+local function autoSelectPiratesTeam()
+	if not Config.AutoJoinPirates then return end
+
+	local function isPiratesTeam()
+		local team = LocalPlayer.Team
+		return team ~= nil and team.Name == "Pirates"
+	end
+
+	if isPiratesTeam() then return end
+
+	local commF = nil
+	local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+	if remotes then
+		commF = remotes:FindFirstChild("CommF_")
+	end
+
+	for _ = 1, 25 do
+		if not Config.AutoJoinPirates or isPiratesTeam() then
+			break
+		end
+
+		if not commF then
+			remotes = ReplicatedStorage:FindFirstChild("Remotes")
+			commF = remotes and remotes:FindFirstChild("CommF_")
+		end
+
+		if commF then
+			safeCall(function()
+				commF:InvokeServer("SetTeam", "Pirates")
+			end)
+		end
+
+		if isPiratesTeam() then break end
+
+		-- На случай если экран выбора команды активен через UI кнопку
+		local pGui = LocalPlayer:FindFirstChild("PlayerGui")
+		if pGui then
+			for _, desc in ipairs(pGui:GetDescendants()) do
+				if (desc:IsA("TextButton") or desc:IsA("ImageButton")) and desc.Visible then
+					local nLower = string.lower(desc.Name)
+					local tLower = desc:IsA("TextButton") and string.lower(tostring(desc.Text)) or ""
+					if nLower:find("pirate", 1, true) or tLower:find("pirate", 1, true) then
+						safeCall(function()
+							if typeof(firesignal) == "function" then
+								firesignal(desc.MouseButton1Click)
+								firesignal(desc.Activated)
+							end
+						end)
+					end
+				end
+			end
+		end
+
+		task.wait(0.6)
+	end
+end
+
+task.spawn(function()
+	if not game:IsLoaded() then
+		game.Loaded:Wait()
+	end
+	autoSelectPiratesTeam()
+end)
+
+
 -- ==================== СОСТОЯНИЕ И КЭШ ====================
 local State = {
 	SelectedFruit = nil,
@@ -199,6 +274,8 @@ local State = {
 	IsRefreshingStock = false,
 	IsBuyingFruit = false,
 	IsAttacking = false,
+	SessionStartTime = os.clock(),
+	IsRejoining = false,
 	NetCache = {
 		regAttack = nil,
 		regHit = nil,
@@ -1753,6 +1830,54 @@ do
 	end)
 end
 
+
+-- ==================== АВТО-ПЕРЕЗАХОД И АВТОЗАПУСК СКРИПТА (2 ЧАСА) ====================
+local function getQueueOnTeleportFn()
+	if typeof(queue_on_teleport) == "function" then
+		return queue_on_teleport
+	end
+	if syn and typeof(syn.queue_on_teleport) == "function" then
+		return syn.queue_on_teleport
+	end
+	if fluxus and typeof(fluxus.queue_on_teleport) == "function" then
+		return fluxus.queue_on_teleport
+	end
+	return nil
+end
+
+local function triggerPrivateServerRejoin()
+	if State.IsRejoining then return end
+	State.IsRejoining = true
+	saveConfig()
+
+	local url = tostring(Config.ScriptLoaderUrl or "")
+	if url == "" then
+		url = "https://raw.githubusercontent.com/Baconsans123/baconsansHUB-blox-fruits/main/baconsansHUB.lua"
+	end
+
+	local queueFn = getQueueOnTeleportFn()
+	if queueFn then
+		local loaderCode = string.format(
+			'repeat task.wait(0.5) until game:IsLoaded() and game:GetService("Players").LocalPlayer; task.wait(2); loadstring(game:HttpGet(%q))()',
+			url
+		)
+		safeCall(function()
+			queueFn(loaderCode)
+		end)
+	end
+
+	-- Пробуем перезайти именно на тот же инстанс/приватку, а при отказе — общий Teleport
+	local okInstance = safeCall(function()
+		TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+	end)
+	if not okInstance then
+		task.wait(1.5)
+		safeCall(function()
+			TeleportService:Teleport(game.PlaceId, LocalPlayer)
+		end)
+	end
+end
+
 -- ==================== ПОЛЗУНОК ХЕЛПЕР ====================
 local function createSlider(parent, yPos, minVal, maxVal, initialVal, decimals, formatText, onChanged)
 	local box = Instance.new("Frame")
@@ -1904,7 +2029,9 @@ local function createTabbedUI()
 	headerBar.Parent = main
 
 	local function buildHeaderText()
-		return string.format("Fruits & Combat | %s | Сервер: %s", CurrentSeaKey, getServerUptime())
+		local seaStr = tostring(CurrentSeaKey or "Sea")
+		local upStr = tostring(getServerUptime() or "00:00:00")
+		return string.format("Fruits & Combat | %s | Сервер: %s", seaStr, upStr)
 	end
 
 	local title = Instance.new("TextLabel")
@@ -2577,6 +2704,78 @@ local function createTabbedUI()
 	factoryNote.Parent = factoryPage
 	Instance.new("UICorner", factoryNote).CornerRadius = UDim.new(0, 6)
 
+	local autoRejoinBtn = Instance.new("TextButton")
+	autoRejoinBtn.Size = UDim2.new(0.66, -2, 0, 28)
+	autoRejoinBtn.Position = UDim2.new(0, 0, 0, 212)
+	autoRejoinBtn.Font = Enum.Font.GothamSemibold
+	autoRejoinBtn.TextSize = 11
+	autoRejoinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	autoRejoinBtn.Parent = factoryPage
+	Instance.new("UICorner", autoRejoinBtn).CornerRadius = UDim.new(0, 6)
+
+	local rejoinNowBtn = Instance.new("TextButton")
+	rejoinNowBtn.Size = UDim2.new(0.32, 0, 0, 28)
+	rejoinNowBtn.Position = UDim2.new(0.68, 0, 0, 212)
+	rejoinNowBtn.BackgroundColor3 = Color3.fromRGB(165, 95, 40)
+	rejoinNowBtn.Font = Enum.Font.GothamBold
+	rejoinNowBtn.TextSize = 11
+	rejoinNowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	rejoinNowBtn.Text = "Реджоин"
+	rejoinNowBtn.Parent = factoryPage
+	Instance.new("UICorner", rejoinNowBtn).CornerRadius = UDim.new(0, 6)
+
+	local autoPiratesBtn = Instance.new("TextButton")
+	autoPiratesBtn.Size = UDim2.new(1, 0, 0, 26)
+	autoPiratesBtn.Position = UDim2.new(0, 0, 0, 244)
+	autoPiratesBtn.Font = Enum.Font.GothamSemibold
+	autoPiratesBtn.TextSize = 11
+	autoPiratesBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	autoPiratesBtn.Parent = factoryPage
+	Instance.new("UICorner", autoPiratesBtn).CornerRadius = UDim.new(0, 6)
+
+	local function refreshAutoPiratesBtn()
+		autoPiratesBtn.BackgroundColor3 = Config.AutoJoinPirates and Color3.fromRGB(58, 105, 190) or Color3.fromRGB(40, 44, 54)
+		autoPiratesBtn.Text = "Автовыбор Пиратов: " .. (Config.AutoJoinPirates and "ON" or "OFF")
+	end
+	refreshAutoPiratesBtn()
+
+	autoPiratesBtn.MouseButton1Click:Connect(function()
+		Config.AutoJoinPirates = not Config.AutoJoinPirates
+		refreshAutoPiratesBtn()
+		saveConfig()
+		if Config.AutoJoinPirates then
+			task.spawn(autoSelectPiratesTeam)
+		end
+	end)
+
+	local rejoinTimerLabel = Instance.new("TextLabel")
+	rejoinTimerLabel.Size = UDim2.new(1, 0, 0, 18)
+	rejoinTimerLabel.Position = UDim2.new(0, 0, 0, 274)
+	rejoinTimerLabel.BackgroundTransparency = 1
+	rejoinTimerLabel.Text = "Перезаход: расчёт..."
+	rejoinTimerLabel.TextColor3 = Color3.fromRGB(255, 210, 110)
+	rejoinTimerLabel.Font = Enum.Font.GothamSemibold
+	rejoinTimerLabel.TextSize = 11
+	rejoinTimerLabel.TextXAlignment = Enum.TextXAlignment.Left
+	rejoinTimerLabel.Parent = factoryPage
+
+	local function refreshAutoRejoinBtn()
+		autoRejoinBtn.BackgroundColor3 = Config.AutoRejoinEnabled and Color3.fromRGB(58, 105, 190) or Color3.fromRGB(40, 44, 54)
+		autoRejoinBtn.Text = string.format("Авто-реджоин (%dм): %s", tonumber(Config.RejoinAfterMinutes) or 120, Config.AutoRejoinEnabled and "ON" or "OFF")
+	end
+	refreshAutoRejoinBtn()
+
+	autoRejoinBtn.MouseButton1Click:Connect(function()
+		Config.AutoRejoinEnabled = not Config.AutoRejoinEnabled
+		refreshAutoRejoinBtn()
+		saveConfig()
+	end)
+
+	rejoinNowBtn.MouseButton1Click:Connect(function()
+		rejoinTimerLabel.Text = "Перезахожу и ставлю скрипт в очередь..."
+		task.spawn(triggerPrivateServerRejoin)
+	end)
+
 	-- ==================== ВКЛАДКА ISLANDS ====================
 	local seaLabel = Instance.new("TextLabel")
 	seaLabel.Size = UDim2.new(1, 0, 0, 20)
@@ -3023,6 +3222,22 @@ local function createTabbedUI()
 					end
 				end
 
+				local limitSec = math.max(10, (tonumber(Config.RejoinAfterMinutes) or 120) * 60)
+				local elapsed = now - State.SessionStartTime
+				local left = math.max(0, math.floor(limitSec - elapsed))
+				if Config.AutoRejoinEnabled then
+					local lh = math.floor(left / 3600)
+					local lm = math.floor((left % 3600) / 60)
+					local ls = left % 60
+					rejoinTimerLabel.Text = string.format("Перезаход через: %02d:%02d:%02d (queue_on_teleport)", lh, lm, ls)
+					if elapsed >= limitSec and not State.IsRejoining then
+						rejoinTimerLabel.Text = "2 часа прошли — перезахожу..."
+						task.spawn(triggerPrivateServerRejoin)
+					end
+				else
+					rejoinTimerLabel.Text = "Авто-перезаход выключен"
+				end
+
 				ESPModule.syncAll(pGui)
 			end
 		end)
@@ -3052,6 +3267,16 @@ getgenv().FruitCombat.RefreshStock = refreshFruitStockNow
 getgenv().FruitCombat.BuyFruit = buySelectedShopFruitNow
 getgenv().FruitCombat.StoreFruits = storeOwnedFruitsNow
 getgenv().FruitCombat.RebuildUI = createTabbedUI
+getgenv().FruitCombat.RejoinNow = triggerPrivateServerRejoin
+
+TeleportService.TeleportInitFailed:Connect(function(player)
+	if player == LocalPlayer and State.IsRejoining then
+		task.wait(3)
+		safeCall(function()
+			TeleportService:Teleport(game.PlaceId, LocalPlayer)
+		end)
+	end
+end)
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if gameProcessed then return end
