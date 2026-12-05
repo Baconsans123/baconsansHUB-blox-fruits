@@ -14,7 +14,7 @@ local Config = {
 	TweenSpeed = 280,
 	MinSpeed = 50,
 	MaxSpeed = 600,
-	FruitScanInterval = 1.0,
+	FruitScanInterval = 0.75,
 	FactoryScanInterval = 1.0,
 	StoreInterval = 2.5,
 	DistanceUpdateInterval = 0.25,
@@ -377,7 +377,7 @@ local function isInsideMapOrPlayer(obj)
 	return false
 end
 
--- Строгая проверка: только реальный фрукт для подбора/фарма, без случайных деталей окружения
+-- Поиск реальных фруктов в мире (Tool, Model, BasePart-спавны), без мусора карты/NPC/игроков
 local function isFruitInstance(obj)
 	if not obj or not obj.Parent then return false end
 	if isLocationOrMapName(obj.Name) then return false end
@@ -385,22 +385,33 @@ local function isFruitInstance(obj)
 	if obj:FindFirstChildOfClass("Humanoid") then return false end
 	if obj:IsA("Model") and Players:GetPlayerFromCharacter(obj) then return false end
 
+	local lower = string.lower(obj.Name)
+	local hasOrig = obj:GetAttribute("OriginalName") ~= nil
+	local hasEat = obj:FindFirstChild("EatRemote", true) ~= nil
+	local hasHandle = obj:FindFirstChild("Handle") ~= nil or obj:FindFirstChild("Handle", true) ~= nil
+
 	if obj:IsA("Tool") then
-		local lower = string.lower(obj.Name)
 		local tipLower = string.lower(tostring(obj.ToolTip or ""))
-		local hasFruitSignature = obj:FindFirstChild("EatRemote", true) ~= nil
+		local okTool = hasEat
 			or obj:FindFirstChild("Fruit", true) ~= nil
 			or tipLower:find("fruit", 1, true) ~= nil
-			or (lower:find("fruit", 1, true) ~= nil and obj:GetAttribute("OriginalName") ~= nil)
-		return hasFruitSignature and getTargetPart(obj) ~= nil
+			or lower:find("fruit", 1, true) ~= nil
+			or hasOrig
+		return okTool and getTargetPart(obj) ~= nil
 	end
 
 	if obj:IsA("Model") then
-		local lower = string.lower(obj.Name)
-		local hasHandle = obj:FindFirstChild("Handle") ~= nil or obj:FindFirstChild("Handle", true) ~= nil
-		local hasFruitSignature = obj:FindFirstChild("EatRemote", true) ~= nil
-			or (hasHandle and (lower:find("fruit", 1, true) ~= nil or obj:GetAttribute("OriginalName") ~= nil))
-		return hasFruitSignature and getTargetPart(obj) ~= nil
+		local okModel = hasEat
+			or hasOrig
+			or lower:find("fruit", 1, true) ~= nil
+			or (hasHandle and obj:FindFirstChildOfClass("TouchTransmitter", true) ~= nil)
+		return okModel and getTargetPart(obj) ~= nil
+	end
+
+	if obj:IsA("BasePart") then
+		if lower:find("fruit", 1, true) or hasOrig then
+			return true
+		end
 	end
 
 	return false
@@ -972,17 +983,11 @@ local function registerFruit(obj, nextMap, hrpPos)
 end
 
 local function collectFromContainer(container, nextMap, hrpPos, depth)
-	if not container or depth > 2 then return end
+	if not container or depth > 3 then return end
 	for _, child in ipairs(container:GetChildren()) do
 		registerFruit(child, nextMap, hrpPos)
-		if child:IsA("Folder") or child:IsA("Model") then
-			local lower = string.lower(child.Name)
-			if lower:find("fruit", 1, true)
-				or lower:find("drop", 1, true)
-				or lower:find("spawn", 1, true)
-			then
-				collectFromContainer(child, nextMap, hrpPos, depth + 1)
-			end
+		if (child:IsA("Folder") or child:IsA("Model")) and not isInsideMapOrPlayer(child) then
+			collectFromContainer(child, nextMap, hrpPos, depth + 1)
 		end
 	end
 end
@@ -1040,14 +1045,14 @@ Workspace.DescendantAdded:Connect(function(desc)
 	if desc and not isInsideMapOrPlayer(desc) and (desc:IsA("Tool") or desc:IsA("Model") or desc:IsA("BasePart")) then
 		local lower = string.lower(desc.Name)
 		if lower:find("fruit", 1, true) or desc:GetAttribute("OriginalName") ~= nil or desc.Name == "Handle" then
-			scheduleRescan(0.15)
+			scheduleRescan(0.1)
 		end
 	end
 end)
 
 Workspace.ChildRemoved:Connect(function(child)
 	if child then
-		scheduleRescan(0.2)
+		scheduleRescan(0.15)
 	end
 end)
 
@@ -2132,6 +2137,8 @@ local function createTabbedUI()
 	end)
 
 	flyBtn.MouseButton1Click:Connect(function()
+		scanFruitsNow()
+		refreshFruitButtons()
 		if State.SelectedFruit then
 			local chosenEntry = State.ActiveFruits[State.SelectedFruit]
 			if chosenEntry then
