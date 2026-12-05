@@ -141,7 +141,6 @@ local State = {
 	IsStoringFruits = false,
 	IsRefreshingStock = false,
 	IsAttacking = false,
-	-- Кэш сетевых объектов для нового FastAttack
 	NetCache = {
 		regAttack = nil,
 		regHit = nil,
@@ -169,7 +168,7 @@ local function clearUIConns()
 	disconnectList(State.UIConns)
 end
 
--- ==================== ВРЕМЯ СЕРВЕРА И ХЕЛПЕРЫ ====================
+-- ==================== АПТАЙМ СЕРВЕРА И ХЕЛПЕРЫ ====================
 local function getServerNow()
 	local ok, t = safeCall(function()
 		return Workspace:GetServerTimeNow()
@@ -180,21 +179,12 @@ local function getServerNow()
 	return os.clock()
 end
 
-local function getServerClockText()
-	local nowSrv = getServerNow()
-	if nowSrv > 1e9 then
-		local secInDay = math.floor(nowSrv % 86400)
-		local h = math.floor(secInDay / 3600)
-		local m = math.floor((secInDay % 3600) / 60)
-		local s = secInDay % 60
-		return string.format("%02d:%02d:%02d UTC", h, m, s)
-	end
-
-	local total = math.max(0, math.floor(nowSrv))
-	local hours = math.floor(total / 3600)
-	local mins = math.floor((total % 3600) / 60)
-	local secs = total % 60
-	return string.format("%02d:%02d:%02d", hours, mins, secs)
+local function getServerUptime()
+	local total = math.max(0, math.floor(Workspace.DistributedGameTime))
+	local h = math.floor(total / 3600)
+	local m = math.floor((total % 3600) / 60)
+	local s = total % 60
+	return string.format("%02d:%02d:%02d", h, m, s)
 end
 
 local function getCharacterParts()
@@ -1345,7 +1335,7 @@ local function syncDealerESP(pGui)
 	end
 end
 
--- ==================== КАМЕРА, ФАБРИКА И НОВЫЙ FAST ATTACK ====================
+-- ==================== КАМЕРА, ФАБРИКА И FAST ATTACK ====================
 local function stopCameraShake()
 	if not Config.NoCameraShake then return end
 	local now = os.clock()
@@ -1382,7 +1372,6 @@ local function resolveNetRemotes()
 		nc.regHit = netFolder:FindFirstChild("RE/RegisterHit", true)
 		nc.seedRemote = netFolder:FindFirstChild("seed", true)
 
-		-- Ищем скрытый RemoteEvent (u1599 из декомпилятора), у которого имя не начинается на RE/ или RF/
 		for _, child in ipairs(netFolder:GetChildren()) do
 			if child:IsA("RemoteEvent") and child ~= nc.regAttack and child ~= nc.regHit then
 				local n = child.Name
@@ -1444,7 +1433,6 @@ local function getClientAttackAttribute(char)
 end
 
 local function xorEncodeRemoteName(nameStr)
-	-- Точная формула из клиентского кода: math.floor(Workspace:GetServerTimeNow() / 10 % 10) + 1
 	local srvNow = getServerNow()
 	local key = math.floor(srvNow / 10 % 10) + 1
 	return (string.gsub(nameStr, ".", function(ch)
@@ -1542,7 +1530,6 @@ local function executeFastAttackCycle()
 			end)
 		end
 
-		-- Поддержка нового XOR + GetServerTimeNow пакета (u1599)
 		if nc.hiddenRemote and nc.hiddenRemote:IsA("RemoteEvent") then
 			local seedVal = getNetSeed(nc)
 			local attrVal = getClientAttackAttribute(char)
@@ -1723,7 +1710,7 @@ local function createTabbedUI()
 	headerBar.Parent = main
 
 	local function buildHeaderText()
-		return string.format("Fruits & Combat | %s | %s", CurrentSeaKey, getServerClockText())
+		return string.format("Fruits & Combat | %s | Сервер: %s", CurrentSeaKey, getServerUptime())
 	end
 
 	local title = Instance.new("TextLabel")
