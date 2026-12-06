@@ -559,12 +559,7 @@ local function isDevFruit(obj)
 	local nameLower = string.lower(rawName)
 	if not nameLower:find("fruit", 1, true) then return false end
 
-	-- Если объект называется просто "Fruit", требуем реальные признаки фрукта (Tool с EatRemote или ToolTip с fruit)
-	if rawName == "Fruit" then
-		if not obj:IsA("Tool") and obj:FindFirstChild("EatRemote", true) == nil then
-			return false
-		end
-	end
+	-- Отсекаем пустые служебные/нулевые объекты без Handle и без частей
 
 	-- Исключаем декоративные/служебные контейнеры без физической части или Handle/интерактива
 	if obj:IsA("Folder") and not hasFruitInteractiveOrToolSignals(obj) and not obj:FindFirstChildOfClass("BasePart", true) then
@@ -602,7 +597,7 @@ local function scanDevFruitsNow()
 			local prev = State.ActiveFruits[key]
 			local part = getDevFruitPart(obj) or (prev and prev.part and prev.part.Parent and prev.part) or nil
 			local pos = (part and part.Parent and part.Position) or State.FruitESPFallbackPos[key]
-			if pos and (pos.Magnitude > 1 or hasFruitInteractiveOrToolSignals(obj)) then
+			if pos and pos.Magnitude > 5 then
 				State.FruitESPFallbackPos[key] = pos
 				local dist = hrpPos and (pos - hrpPos).Magnitude or (prev and prev.lastDist) or 0
 
@@ -2816,18 +2811,35 @@ local function createTabbedUI()
 			end
 
 			local d = (fruitPos - hrp.Position).Magnitude
-			if d <= 8 then
+			if d <= 10 then
+				cancelActiveTweenOnly()
+				hrp.CFrame = CFrame.new(fruitPos + Vector3.new(0, 0.5, 0))
 				if Config.AutoCollectFruit then
 					safeInteract(currentEntry.instance, activePart)
+					if typeof(firetouchinterest) == "function" then
+						for _, p in ipairs(currentEntry.instance:GetDescendants()) do
+							if p:IsA("BasePart") then
+								safeCall(function()
+									firetouchinterest(hrp, p, 0)
+									firetouchinterest(hrp, p, 1)
+								end)
+							end
+						end
+					end
 				end
 				if Config.AutoStoreFruit then
-					task.delay(0.3, storeOwnedFruitsNow)
+					task.delay(0.35, storeOwnedFruitsNow)
 				end
-				finishFruitRun(Config.AutoFactory and "Фрукт взят — возвращаюсь на фабрику..." or "Прилетел к фрукту")
+				task.wait(0.25)
+				if not currentEntry.instance or not currentEntry.instance.Parent then
+					finishFruitRun(Config.AutoFactory and "Фрукт взят — возвращаюсь на фабрику..." or "Фрукт подобран!")
+				else
+					stepToFruit()
+				end
 				return
 			end
 
-			flyToPosition(fruitPos, Vector3.new(0, 1.5, 0), false, stepToFruit)
+			flyToPosition(fruitPos, Vector3.new(0, 0.5, 0), false, stepToFruit)
 		end
 
 		stepToFruit()
