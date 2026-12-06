@@ -87,6 +87,11 @@ local Config = {
 	AutoJoinPirates = true,
 	AutoRejoinEnabled = true,
 	RejoinAfterMinutes = 120,
+	PreferredSeaAfterRejoin = "Sea2",
+	PrivateServerAccessCode = "",
+	AvoidPublicFallback = true,
+	StayInSamePlaceOnly = true,
+	RetryDelaySeconds = 25,
 	ScriptLoaderUrl = "https://raw.githubusercontent.com/Baconsans123/baconsansHUB-blox-fruits/main/baconsansHUB.lua",
 }
 
@@ -112,6 +117,11 @@ local SAVABLE_KEYS = {
 	"AutoJoinPirates",
 	"AutoRejoinEnabled",
 	"RejoinAfterMinutes",
+	"PreferredSeaAfterRejoin",
+	"PrivateServerAccessCode",
+	"AvoidPublicFallback",
+	"StayInSamePlaceOnly",
+	"RetryDelaySeconds",
 	"ScriptLoaderUrl",
 }
 
@@ -202,7 +212,6 @@ local function autoSelectPiratesTeam()
 
 		if isPiratesTeam() then break end
 
-		-- На случай если экран выбора команды активен через UI кнопку
 		local pGui = LocalPlayer:FindFirstChild("PlayerGui")
 		if pGui then
 			for _, desc in ipairs(pGui:GetDescendants()) do
@@ -230,8 +239,11 @@ task.spawn(function()
 		game.Loaded:Wait()
 	end
 	autoSelectPiratesTeam()
+	task.wait(1.5)
+	if type(travelToPreferredSeaIfNeeded) == "function" then
+		travelToPreferredSeaIfNeeded()
+	end
 end)
-
 
 -- ==================== СОСТОЯНИЕ И КЭШ ====================
 local State = {
@@ -1830,7 +1842,6 @@ do
 	end)
 end
 
-
 -- ==================== АВТО-ПЕРЕЗАХОД И АВТОЗАПУСК СКРИПТА (2 ЧАСА) ====================
 local function getQueueOnTeleportFn()
 	if typeof(queue_on_teleport) == "function" then
@@ -1845,20 +1856,110 @@ local function getQueueOnTeleportFn()
 	return nil
 end
 
-local function triggerPrivateServerRejoin()
-	if State.IsRejoining then return end
-	State.IsRejoining = true
-	saveConfig()
+local ROOT_BLOX_FRUITS_PLACE_ID = 2753915549
 
-	local url = tostring(Config.ScriptLoaderUrl or "")
-	if url == "" then
-		url = "https://raw.githubusercontent.com/Baconsans123/baconsansHUB-blox-fruits/main/baconsansHUB.lua"
+local function dismissErrorPromptIf773()
+	safeCall(function()
+		local pGui = LocalPlayer:FindFirstChild("PlayerGui")
+		if not pGui then return end
+		for _, gui in ipairs(pGui:GetChildren()) do
+			if gui:IsA("ScreenGui") then
+				for _, desc in ipairs(gui:GetDescendants()) do
+					if desc:IsA("TextLabel") and tostring(desc.Text):find("773", 1, true) then
+						local rootFrame = desc:FindFirstAncestorWhichIsA("Frame")
+						while rootFrame and rootFrame.Parent and rootFrame.Parent ~= gui do
+							local parentFrame = rootFrame.Parent:FindFirstAncestorWhichIsA("Frame")
+							if parentFrame then
+								rootFrame = parentFrame
+							else
+								break
+							end
+						end
+						for _, btn in ipairs((rootFrame or gui):GetDescendants()) do
+							if btn:IsA("TextButton") or btn:IsA("ImageButton") then
+								if typeof(firesignal) == "function" then
+									firesignal(btn.MouseButton1Click)
+									firesignal(btn.Activated)
+								end
+								break
+							end
+						end
+						if rootFrame and rootFrame.Parent and rootFrame.Parent ~= gui then
+							rootFrame.Visible = false
+						end
+					end
+				end
+			end
+		end
+	end)
+end
+
+local function travelToPreferredSeaIfNeeded()
+	local targetSea = tostring(Config.PreferredSeaAfterRejoin or "")
+	if targetSea == "" or targetSea == "None" then return end
+	local curSea = detectCurrentSea()
+	if curSea == targetSea then return end
+
+	task.spawn(function()
+		for _ = 1, 15 do
+			if detectCurrentSea() == targetSea then break end
+			local commF = getCommF()
+			if commF then
+				if targetSea == "Sea2" and detectCurrentSea() == "Sea1" then
+					safeCall(function()
+						commF:InvokeServer("TravelDressrosa")
+					end)
+				elseif targetSea == "Sea3" and detectCurrentSea() == "Sea2" then
+					safeCall(function()
+						commF:InvokeServer("TravelZou")
+					end)
+				end
+			end
+			task.wait(3)
+		end
+	end)
+end
+
+local RejoinAttemptGuard = false
+
+local function getKnownVipAccessCode()
+	local cfgCode = tostring(Config.PrivateServerAccessCode or "")
+	cfgCode = cfgCode:gsub("^%s+", ""):gsub("%s+$", "")
+	if cfgCode ~= "" then
+		return cfgCode
 	end
+	local attrCode = LocalPlayer:GetAttribute("PrivateServerAccessCode") or game:GetAttribute("PrivateServerAccessCode")
+	if type(attrCode) == "string" and attrCode ~= "" then
+		return attrCode
+	end
+	return nil
+end
+
+local function isInVipOrReservedServer()
+	local psId = tostring(game.PrivateServerId or "")
+	local psOwner = tonumber(game.PrivateServerOwnerId or 0) or 0
+	return psId ~= "" or psOwner > 0 or getKnownVipAccessCode() ~= nil
+end
+
+local function triggerPrivateServerRejoin()
+	if State.IsRejoining or RejoinAttemptGuard then return end
+	State.IsRejoining = true
+	RejoinAttemptGuard = true
+
+	local curSea = detectCurrentSea()
+	if Config.PreferredSeaAfterRejoin ~= "Sea1" and Config.PreferredSeaAfterRejoin ~= "Sea2" and Config.PreferredSeaAfterRejoin ~= "Sea3" then
+		Config.PreferredSeaAfterRejoin = curSea
+	end
+	saveConfig()
 
 	local queueFn = getQueueOnTeleportFn()
 	if queueFn then
+		local url = tostring(Config.ScriptLoaderUrl or "")
+		if url == "" then
+			url = "https://raw.githubusercontent.com/Baconsans123/baconsansHUB-blox-fruits/main/baconsansHUB.lua"
+		end
 		local loaderCode = string.format(
-			'repeat task.wait(0.5) until game:IsLoaded() and game:GetService("Players").LocalPlayer; task.wait(2); loadstring(game:HttpGet(%q))()',
+			'if getgenv().BaconsansHubAutoLoaded then return end; getgenv().BaconsansHubAutoLoaded = true; repeat task.wait(0.5) until game:IsLoaded() and game:GetService("Players").LocalPlayer; task.wait(2.5); loadstring(game:HttpGet(%q))()',
 			url
 		)
 		safeCall(function()
@@ -1866,17 +1967,51 @@ local function triggerPrivateServerRejoin()
 		end)
 	end
 
-	-- Пробуем перезайти именно на тот же инстанс/приватку, а при отказе — общий Teleport
-	local okInstance = safeCall(function()
-		TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
-	end)
-	if not okInstance then
-		task.wait(1.5)
-		safeCall(function()
-			TeleportService:Teleport(game.PlaceId, LocalPlayer)
-		end)
+	local targetPlaceId = game.PlaceId
+	if not Config.StayInSamePlaceOnly and (not targetPlaceId or targetPlaceId == 0) then
+		targetPlaceId = ROOT_BLOX_FRUITS_PLACE_ID
 	end
+
+	local vipCode = getKnownVipAccessCode()
+	if vipCode and vipCode ~= "" then
+		local okVip = safeCall(function()
+			TeleportService:TeleportToPrivateServer(targetPlaceId, vipCode, { LocalPlayer })
+		end)
+		if not okVip then
+			safeCall(function()
+				TeleportService:Teleport(targetPlaceId, LocalPlayer)
+			end)
+		end
+	else
+		-- Чужая випка: у клиента нет ключа доступа к закрытому инстансу, поэтому пробуем обычный Teleport
+		-- в текущий PlaceId (море), чтобы не улететь на другой PlaceId.
+		local okSamePlace = safeCall(function()
+			TeleportService:Teleport(targetPlaceId, LocalPlayer)
+		end)
+		if not okSamePlace and not Config.AvoidPublicFallback and not Config.StayInSamePlaceOnly then
+			task.wait(1.5)
+			safeCall(function()
+				TeleportService:Teleport(ROOT_BLOX_FRUITS_PLACE_ID, LocalPlayer)
+			end)
+		end
+	end
+
+	local guardSec = math.max(10, tonumber(Config.RetryDelaySeconds) or 25)
+	task.delay(guardSec, function()
+		RejoinAttemptGuard = false
+		State.IsRejoining = false
+		if isInVipOrReservedServer() and not getKnownVipAccessCode() then
+			warn("[Rejoin] Чужой/приватный сервер без кода доступа: Roblox сам выбирает доступный сервер или может заблокировать вход.")
+		end
+	end)
 end
+
+task.spawn(function()
+	while true do
+		dismissErrorPromptIf773()
+		task.wait(1)
+	end
+end)
 
 -- ==================== ПОЛЗУНОК ХЕЛПЕР ====================
 local function createSlider(parent, yPos, minVal, maxVal, initialVal, decimals, formatText, onChanged)
@@ -3269,12 +3404,17 @@ getgenv().FruitCombat.StoreFruits = storeOwnedFruitsNow
 getgenv().FruitCombat.RebuildUI = createTabbedUI
 getgenv().FruitCombat.RejoinNow = triggerPrivateServerRejoin
 
-TeleportService.TeleportInitFailed:Connect(function(player)
-	if player == LocalPlayer and State.IsRejoining then
-		task.wait(3)
-		safeCall(function()
-			TeleportService:Teleport(game.PlaceId, LocalPlayer)
-		end)
+TeleportService.TeleportInitFailed:Connect(function(player, teleportResult, errorMessage)
+	if player == LocalPlayer then
+		dismissErrorPromptIf773()
+		if State.IsRejoining then
+			warn("[Rejoin] TeleportInitFailed:", tostring(teleportResult), tostring(errorMessage))
+			State.IsRejoining = false
+			local waitSec = math.max(10, tonumber(Config.RetryDelaySeconds) or 25)
+			task.wait(waitSec)
+			RejoinAttemptGuard = false
+			triggerPrivateServerRejoin()
+		end
 	end
 end)
 
