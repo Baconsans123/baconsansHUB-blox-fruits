@@ -533,11 +533,39 @@ local function getTargetPart(obj)
 end
 
 -- ==================== ПОИСК ФРУКТОВ В СТИЛЕ DEVESP ====================
+local function hasFruitInteractiveOrToolSignals(obj)
+	if not obj then return false end
+	if obj:IsA("Tool") then return true end
+	if obj:FindFirstChild("Handle", true) ~= nil then return true end
+	if obj:FindFirstChild("EatRemote", true) ~= nil then return true end
+	if obj:FindFirstChildOfClass("ClickDetector", true) ~= nil then return true end
+	if obj:FindFirstChildOfClass("ProximityPrompt", true) ~= nil then return true end
+	if obj:FindFirstChildOfClass("TouchTransmitter", true) ~= nil then return true end
+	return false
+end
+
 local function isDevFruit(obj)
 	if not obj or not obj.Parent then return false end
 	if obj == LocalPlayer.Character or obj:FindFirstChildOfClass("Humanoid") then return false end
-	local nameLower = string.lower(tostring(obj.Name))
+	if obj:IsA("BasePart") and string.find(obj.Name, "FruitESP_Anchor_", 1, true) then
+		return false
+	end
+	if not (obj:IsA("Model") or obj:IsA("Tool") or obj:IsA("Folder") or obj:IsA("BasePart")) then
+		return false
+	end
+	local rawName = tostring(obj.Name)
+	local nameLower = string.lower(rawName)
 	if not nameLower:find("fruit", 1, true) then return false end
+
+	-- Если объект называется просто "Fruit" (или "FruitModel" и т.п.), требуем признаки реального фрукта/интерактива
+	if rawName == "Fruit" and not hasFruitInteractiveOrToolSignals(obj) then
+		return false
+	end
+
+	-- Исключаем декоративные/служебные контейнеры без физической части или Handle/интерактива
+	if obj:IsA("Folder") and not hasFruitInteractiveOrToolSignals(obj) and not obj:FindFirstChildOfClass("BasePart", true) then
+		return false
+	end
 	return true
 end
 
@@ -563,19 +591,19 @@ local function scanDevFruitsNow()
 			local prev = State.ActiveFruits[key]
 			local part = getDevFruitPart(obj) or (prev and prev.part and prev.part.Parent and prev.part) or nil
 			local pos = (part and part.Parent and part.Position) or State.FruitESPFallbackPos[key]
-			if pos then
+			if pos and (pos.Magnitude > 1 or hasFruitInteractiveOrToolSignals(obj)) then
 				State.FruitESPFallbackPos[key] = pos
-			end
-			local dist = (hrpPos and pos) and (pos - hrpPos).Magnitude or (prev and prev.lastDist) or 0
+				local dist = hrpPos and (pos - hrpPos).Magnitude or (prev and prev.lastDist) or 0
 
-			nextMap[key] = {
-				key = key,
-				name = obj.Name,
-				instance = obj,
-				part = part,
-				lastDist = dist,
-			}
-			table.insert(nextKeys, key)
+				nextMap[key] = {
+					key = key,
+					name = obj.Name,
+					instance = obj,
+					part = part,
+					lastDist = dist,
+				}
+				table.insert(nextKeys, key)
+			end
 		end
 	end
 
@@ -1357,25 +1385,11 @@ local function getHighlightTarget(obj, fallbackPart)
 	return nil
 end
 
-function ESPModule.clearHighlights(hlMap, hlName)
+function ESPModule.clearHighlights(hlMap)
+	if not hlMap then return end
 	for key, hl in pairs(hlMap) do
 		safeCall(function() hl:Destroy() end)
 		hlMap[key] = nil
-	end
-	if hlName then
-		for _, desc in ipairs(Workspace:GetDescendants()) do
-			if desc:IsA("Highlight") and desc.Name == hlName then
-				safeCall(function() desc:Destroy() end)
-			end
-		end
-		local pGui = LocalPlayer:FindFirstChild("PlayerGui")
-		if pGui then
-			for _, desc in ipairs(pGui:GetDescendants()) do
-				if desc:IsA("Highlight") and desc.Name == hlName then
-					safeCall(function() desc:Destroy() end)
-				end
-			end
-		end
 	end
 end
 
@@ -1394,18 +1408,24 @@ function ESPModule.upsertHighlight(hlMap, key, targetObj, fillColor, outlineColo
 		hl = Instance.new("Highlight")
 		hl.Name = hlName or "ESP_Shape_Highlight"
 		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.FillTransparency = 0.45
+		hl.OutlineTransparency = 0.05
 		hlMap[key] = hl
 	end
 
 	if hl.Adornee ~= targetObj then
 		hl.Adornee = targetObj
 	end
-	hl.Enabled = true
-	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	hl.FillColor = fillColor
-	hl.OutlineColor = outlineColor or fillColor
-	hl.FillTransparency = 0.45
-	hl.OutlineTransparency = 0.05
+	if not hl.Enabled then
+		hl.Enabled = true
+	end
+	if hl.FillColor ~= fillColor then
+		hl.FillColor = fillColor
+	end
+	local outCol = outlineColor or fillColor
+	if hl.OutlineColor ~= outCol then
+		hl.OutlineColor = outCol
+	end
 
 	local desiredParent = targetObj:IsA("Model") and targetObj or (targetObj.Parent or Workspace)
 	if hl.Parent ~= desiredParent then
@@ -1413,17 +1433,11 @@ function ESPModule.upsertHighlight(hlMap, key, targetObj, fillColor, outlineColo
 	end
 end
 
-function ESPModule.clearMap(mapTbl, pGui, guiName)
+function ESPModule.clearMap(mapTbl)
+	if not mapTbl then return end
 	for key, gui in pairs(mapTbl) do
 		safeCall(function() gui:Destroy() end)
 		mapTbl[key] = nil
-	end
-	if pGui and guiName then
-		for _, child in ipairs(pGui:GetChildren()) do
-			if child:IsA("BillboardGui") and child.Name == guiName then
-				safeCall(function() child:Destroy() end)
-			end
-		end
 	end
 end
 
@@ -1472,16 +1486,18 @@ function ESPModule.upsert(mapTbl, key, adornee, text, color, sizeVec, pGui, guiN
 	if not existing or not existing.Parent then
 		mapTbl[key] = ESPModule.createBillboard(adornee, text, color, sizeVec, pGui, guiName)
 	else
-		existing.Enabled = true
-		existing.AlwaysOnTop = true
-		existing.MaxDistance = math.huge
+		if not existing.Enabled then existing.Enabled = true end
+		if not existing.AlwaysOnTop then existing.AlwaysOnTop = true end
+		if existing.Parent ~= pGui then existing.Parent = pGui end
 		if existing.Adornee ~= adornee then
 			existing.Adornee = adornee
 		end
 		local pill = existing:FindFirstChild("Pill")
 		local lbl = pill and pill:FindFirstChild("Label")
 		if lbl then
-			lbl.TextColor3 = color
+			if lbl.TextColor3 ~= color then
+				lbl.TextColor3 = color
+			end
 			if lbl.Text ~= text then
 				lbl.Text = text
 			end
@@ -1522,11 +1538,19 @@ local function clearFruitAnchor(key)
 	State.FruitESPFallbackPos[key] = nil
 end
 
+local FRUIT_COLOR_SELECTED = Color3.fromRGB(80, 255, 175)
+local FRUIT_COLOR_DEFAULT = Color3.fromRGB(255, 210, 75)
+local FRUIT_HL_FILL_SEL = Color3.fromRGB(70, 255, 165)
+local FRUIT_HL_OUT_SEL = Color3.fromRGB(160, 255, 215)
+local FRUIT_HL_FILL_DEF = Color3.fromRGB(255, 185, 55)
+local FRUIT_HL_OUT_DEF = Color3.fromRGB(255, 235, 130)
+local FRUIT_BILLBOARD_SIZE = UDim2.new(0, 200, 0, 38)
+
 function ESPModule.syncFruits(pGui)
 	if not pGui or not pGui.Parent then return end
 	if not Config.FruitESP then
-		ESPModule.clearMap(State.FruitESPGuis, pGui, "FruitESP_Billboard")
-		ESPModule.clearHighlights(State.FruitHighlights, "FruitESP_ShapeHighlight")
+		ESPModule.clearMap(State.FruitESPGuis)
+		ESPModule.clearHighlights(State.FruitHighlights)
 		for key in pairs(State.FruitESPAnchors) do
 			clearFruitAnchor(key)
 		end
@@ -1552,16 +1576,9 @@ function ESPModule.syncFruits(pGui)
 				local meters = anchorPos and formatMeters((anchorPos - fruitPos).Magnitude) or "0"
 				local isSelected = (State.SelectedFruit == key)
 				local txt = string.format("[%s]\n%s M", tostring(info.name or obj.Name), tostring(meters))
-				local accent = isSelected and Color3.fromRGB(80, 255, 175) or Color3.fromRGB(255, 210, 75)
+				local accent = isSelected and FRUIT_COLOR_SELECTED or FRUIT_COLOR_DEFAULT
 
-				ESPModule.upsert(State.FruitESPGuis, key, espAdornee, txt, accent, UDim2.new(0, 200, 0, 38), pGui, "FruitESP_Billboard")
-				local gui = State.FruitESPGuis[key]
-				if gui then
-					gui.Enabled = true
-					gui.AlwaysOnTop = true
-					gui.MaxDistance = math.huge
-					gui.Parent = pGui
-				end
+				ESPModule.upsert(State.FruitESPGuis, key, espAdornee, txt, accent, FRUIT_BILLBOARD_SIZE, pGui, "FruitESP_Billboard")
 
 				local hlTarget = getHighlightTarget(obj, part)
 				if hlTarget then
@@ -1569,8 +1586,8 @@ function ESPModule.syncFruits(pGui)
 						State.FruitHighlights,
 						key,
 						hlTarget,
-						isSelected and Color3.fromRGB(70, 255, 165) or Color3.fromRGB(255, 185, 55),
-						isSelected and Color3.fromRGB(160, 255, 215) or Color3.fromRGB(255, 235, 130),
+						isSelected and FRUIT_HL_FILL_SEL or FRUIT_HL_FILL_DEF,
+						isSelected and FRUIT_HL_OUT_SEL or FRUIT_HL_OUT_DEF,
 						"FruitESP_ShapeHighlight"
 					)
 				end
@@ -1594,19 +1611,24 @@ function ESPModule.syncFruits(pGui)
 	end
 end
 
+local GEAR_TEXT_COLOR = Color3.fromRGB(255, 180, 70)
+local GEAR_HL_FILL = Color3.fromRGB(255, 175, 55)
+local GEAR_HL_OUT = Color3.fromRGB(255, 225, 130)
+local GEAR_BILLBOARD_SIZE = UDim2.new(0, 190, 0, 40)
+
 function ESPModule.syncGears(pGui)
 	if not pGui or not pGui.Parent then return end
 	if not Config.GearESP then
-		ESPModule.clearMap(State.GearESPGuis, pGui, "GearESP_Billboard")
-		ESPModule.clearHighlights(State.GearHighlights, "GearESP_ShapeHighlight")
+		ESPModule.clearMap(State.GearESPGuis)
+		ESPModule.clearHighlights(State.GearHighlights)
 		return
 	end
 
 	local mapFolder = Workspace:FindFirstChild("Map")
 	local mysticIsland = mapFolder and mapFolder:FindFirstChild("MysticIsland")
 	if not mysticIsland then
-		ESPModule.clearMap(State.GearESPGuis, pGui, "GearESP_Billboard")
-		ESPModule.clearHighlights(State.GearHighlights, "GearESP_ShapeHighlight")
+		ESPModule.clearMap(State.GearESPGuis)
+		ESPModule.clearHighlights(State.GearHighlights)
 		return
 	end
 
@@ -1614,21 +1636,20 @@ function ESPModule.syncGears(pGui)
 	local validIds = {}
 
 	for _, desc in ipairs(mysticIsland:GetDescendants()) do
-		local dLower = string.lower(desc.Name)
-		if dLower:find("gear", 1, true) then
+		if string.find(string.lower(desc.Name), "gear", 1, true) then
 			local part = getTargetPart(desc)
 			if part and part.Parent then
 				local key = tostring(part:GetDebugId())
 				validIds[key] = true
 				local meters = anchor and formatMeters((anchor - part.Position).Magnitude) or "0"
 				local txt = string.format("[%s]\n%s M", desc.Name, tostring(meters))
-				ESPModule.upsert(State.GearESPGuis, key, part, txt, Color3.fromRGB(255, 180, 70), UDim2.new(0, 190, 0, 40), pGui, "GearESP_Billboard")
+				ESPModule.upsert(State.GearESPGuis, key, part, txt, GEAR_TEXT_COLOR, GEAR_BILLBOARD_SIZE, pGui, "GearESP_Billboard")
 				ESPModule.upsertHighlight(
 					State.GearHighlights,
 					key,
 					getHighlightTarget(desc, part),
-					Color3.fromRGB(255, 175, 55),
-					Color3.fromRGB(255, 225, 130),
+					GEAR_HL_FILL,
+					GEAR_HL_OUT,
 					"GearESP_ShapeHighlight"
 				)
 			end
@@ -1650,17 +1671,20 @@ function ESPModule.syncGears(pGui)
 	end
 end
 
+local LOC_TEXT_COLOR = Color3.fromRGB(98, 252, 252)
+local LOC_BILLBOARD_SIZE = UDim2.new(0, 185, 0, 40)
+
 function ESPModule.syncLocations(pGui)
 	if not pGui or not pGui.Parent then return end
 	if not Config.LocationESP then
-		ESPModule.clearMap(State.LocationESPGuis, pGui, "LocationESP_Billboard")
+		ESPModule.clearMap(State.LocationESPGuis)
 		return
 	end
 
 	local worldOrigin = Workspace:FindFirstChild("_WorldOrigin")
 	local locFolder = worldOrigin and worldOrigin:FindFirstChild("Locations")
 	if not locFolder then
-		ESPModule.clearMap(State.LocationESPGuis, pGui, "LocationESP_Billboard")
+		ESPModule.clearMap(State.LocationESPGuis)
 		return
 	end
 
@@ -1673,7 +1697,7 @@ function ESPModule.syncLocations(pGui)
 			validIds[key] = true
 			local meters = anchor and formatMeters((anchor - loc.Position).Magnitude) or "0"
 			local txt = string.format("[%s]\n%s M", loc.Name, tostring(meters))
-			ESPModule.upsert(State.LocationESPGuis, key, loc, txt, Color3.fromRGB(98, 252, 252), UDim2.new(0, 185, 0, 40), pGui, "LocationESP_Billboard")
+			ESPModule.upsert(State.LocationESPGuis, key, loc, txt, LOC_TEXT_COLOR, LOC_BILLBOARD_SIZE, pGui, "LocationESP_Billboard")
 		end
 	end
 
@@ -1685,18 +1709,23 @@ function ESPModule.syncLocations(pGui)
 	end
 end
 
+local DEALER_TEXT_COLOR = Color3.fromRGB(80, 245, 245)
+local DEALER_HL_FILL = Color3.fromRGB(70, 235, 245)
+local DEALER_HL_OUT = Color3.fromRGB(165, 250, 255)
+local DEALER_BILLBOARD_SIZE = UDim2.new(0, 210, 0, 42)
+
 function ESPModule.syncDealers(pGui)
 	if not pGui or not pGui.Parent then return end
 	if not Config.DealerESP then
-		ESPModule.clearMap(State.DealerESPGuis, pGui, "DealerESP_Billboard")
-		ESPModule.clearHighlights(State.DealerHighlights, "DealerESP_ShapeHighlight")
+		ESPModule.clearMap(State.DealerESPGuis)
+		ESPModule.clearHighlights(State.DealerHighlights)
 		return
 	end
 
 	local npcsFolder = ReplicatedStorage:FindFirstChild("NPCs")
 	if not npcsFolder then
-		ESPModule.clearMap(State.DealerESPGuis, pGui, "DealerESP_Billboard")
-		ESPModule.clearHighlights(State.DealerHighlights, "DealerESP_ShapeHighlight")
+		ESPModule.clearMap(State.DealerESPGuis)
+		ESPModule.clearHighlights(State.DealerHighlights)
 		return
 	end
 
@@ -1711,13 +1740,13 @@ function ESPModule.syncDealers(pGui)
 				validIds[key] = true
 				local meters = anchor and formatMeters((anchor - hrp.Position).Magnitude) or "0"
 				local txt = string.format("[%s]\n%s M", child.Name, tostring(meters))
-				ESPModule.upsert(State.DealerESPGuis, key, hrp, txt, Color3.fromRGB(80, 245, 245), UDim2.new(0, 210, 0, 42), pGui, "DealerESP_Billboard")
+				ESPModule.upsert(State.DealerESPGuis, key, hrp, txt, DEALER_TEXT_COLOR, DEALER_BILLBOARD_SIZE, pGui, "DealerESP_Billboard")
 				ESPModule.upsertHighlight(
 					State.DealerHighlights,
 					key,
 					getHighlightTarget(child, hrp),
-					Color3.fromRGB(70, 235, 245),
-					Color3.fromRGB(165, 250, 255),
+					DEALER_HL_FILL,
+					DEALER_HL_OUT,
 					"DealerESP_ShapeHighlight"
 				)
 			end
@@ -1868,34 +1897,40 @@ end
 
 local function collectHitParts(hrp, maxRange)
 	local targets = {}
-	local containers = {
-		Workspace:FindFirstChild("Enemies"),
-		Workspace:FindFirstChild("Characters"),
-	}
+	local maxRangeSq = maxRange * maxRange
+	local originPos = hrp.Position
+	local myChar = LocalPlayer.Character
+	local enemiesFolder = Workspace:FindFirstChild("Enemies")
+	local charsFolder = Workspace:FindFirstChild("Characters")
 
-	for _, container in ipairs(containers) do
-		if container then
-			for _, model in ipairs(container:GetChildren()) do
-				if model:IsA("Model") and model ~= LocalPlayer.Character then
-					local mHrp = model:FindFirstChild("HumanoidRootPart")
-					local mHum = model:FindFirstChildOfClass("Humanoid")
-					local hitPart = model:FindFirstChild("Head")
-						or model:FindFirstChild("UpperTorso")
-						or model:FindFirstChild("Torso")
-						or mHrp
-
-					if mHrp and hitPart and mHum and mHum.Health > 0 then
-						if (mHrp.Position - hrp.Position).Magnitude <= maxRange then
-							table.insert(targets, { model, hitPart })
-						end
+	local function scanContainer(container)
+		if not container then return end
+		for _, model in ipairs(container:GetChildren()) do
+			if model:IsA("Model") and model ~= myChar then
+				local mHrp = model:FindFirstChild("HumanoidRootPart")
+				local mHum = model:FindFirstChildOfClass("Humanoid")
+				if mHrp and mHum and mHum.Health > 0 then
+					local delta = mHrp.Position - originPos
+					local distSq = delta.X * delta.X + delta.Y * delta.Y + delta.Z * delta.Z
+					if distSq <= maxRangeSq then
+						local hitPart = model:FindFirstChild("Head")
+							or model:FindFirstChild("UpperTorso")
+							or model:FindFirstChild("Torso")
+							or mHrp
+						table.insert(targets, { model, hitPart })
 					end
 				end
 			end
 		end
 	end
 
+	scanContainer(enemiesFolder)
+	scanContainer(charsFolder)
+
 	if Config.AutoFactory and State.FactoryTarget and State.FactoryTarget.part and State.FactoryTarget.part.Parent then
-		if (State.FactoryTarget.part.Position - hrp.Position).Magnitude <= maxRange then
+		local delta = State.FactoryTarget.part.Position - originPos
+		local distSq = delta.X * delta.X + delta.Y * delta.Y + delta.Z * delta.Z
+		if distSq <= maxRangeSq then
 			table.insert(targets, { State.FactoryTarget.instance, State.FactoryTarget.part })
 		end
 	end
@@ -2149,8 +2184,20 @@ end
 
 task.spawn(function()
 	while true do
-		dismissErrorPromptIf773()
-		task.wait(1)
+		local pGui = LocalPlayer:FindFirstChild("PlayerGui")
+		if pGui then
+			for _, child in ipairs(pGui:GetChildren()) do
+				if child:IsA("ScreenGui") and child.Name ~= "FruitCombatTabbedMenu" then
+					for _, desc in ipairs(child:GetDescendants()) do
+						if desc:IsA("TextLabel") and string.find(tostring(desc.Text), "773", 1, true) then
+							dismissErrorPromptIf773()
+							break
+						end
+					end
+				end
+			end
+		end
+		task.wait(1.5)
 	end
 end)
 
@@ -2269,13 +2316,13 @@ local function createTabbedUI()
 	local pGui = LocalPlayer:WaitForChild("PlayerGui")
 	local old = pGui:FindFirstChild("FruitCombatTabbedMenu")
 	if old then safeCall(function() old:Destroy() end) end
-	ESPModule.clearMap(State.FruitESPGuis, pGui, "FruitESP_Billboard")
-	ESPModule.clearMap(State.GearESPGuis, pGui, "GearESP_Billboard")
-	ESPModule.clearMap(State.LocationESPGuis, pGui, "LocationESP_Billboard")
-	ESPModule.clearMap(State.DealerESPGuis, pGui, "DealerESP_Billboard")
-	ESPModule.clearHighlights(State.FruitHighlights, "FruitESP_ShapeHighlight")
-	ESPModule.clearHighlights(State.GearHighlights, "GearESP_ShapeHighlight")
-	ESPModule.clearHighlights(State.DealerHighlights, "DealerESP_ShapeHighlight")
+	ESPModule.clearMap(State.FruitESPGuis)
+	ESPModule.clearMap(State.GearESPGuis)
+	ESPModule.clearMap(State.LocationESPGuis)
+	ESPModule.clearMap(State.DealerESPGuis)
+	ESPModule.clearHighlights(State.FruitHighlights)
+	ESPModule.clearHighlights(State.GearHighlights)
+	ESPModule.clearHighlights(State.DealerHighlights)
 
 	State.FruitESPRenderConn = RunService.RenderStepped:Connect(function()
 		local guiRoot = LocalPlayer:FindFirstChild("PlayerGui")
@@ -2292,8 +2339,9 @@ local function createTabbedUI()
 
 	local panelW, panelH = 360, 455
 	local main = Instance.new("Frame")
+	main.AnchorPoint = Vector2.new(0.5, 0.5)
 	main.Size = UDim2.new(0, panelW, 0, panelH)
-	main.Position = UDim2.new(0, 16, 0, 60)
+	main.Position = UDim2.new(0.5, 0, 0.5, 0)
 	main.BackgroundColor3 = Color3.fromRGB(20, 22, 27)
 	main.BorderSizePixel = 0
 	main.Active = true
@@ -2340,20 +2388,22 @@ local function createTabbedUI()
 		local viewSize = cam and cam.ViewportSize or Vector2.new(1280, 720)
 		local curW = main.AbsoluteSize.X > 0 and main.AbsoluteSize.X or panelW
 		local curH = main.AbsoluteSize.Y > 0 and main.AbsoluteSize.Y or panelH
-		local curPos = main.AbsolutePosition
+		local curTopLeft = main.AbsolutePosition
 		local minX, minY = 4, 4
 		local maxX = math.max(minX, viewSize.X - curW - 4)
 		local maxY = math.max(minY, viewSize.Y - curH - 4)
-		local x = math.clamp(curPos.X, minX, maxX)
-		local y = math.clamp(curPos.Y, minY, maxY)
-		if math.abs(x - curPos.X) > 1 or math.abs(y - curPos.Y) > 1 then
-			main.Position = UDim2.new(0, x, 0, y)
+		local clampedX = math.clamp(curTopLeft.X, minX, maxX)
+		local clampedY = math.clamp(curTopLeft.Y, minY, maxY)
+		if math.abs(clampedX - curTopLeft.X) > 1 or math.abs(clampedY - curTopLeft.Y) > 1 then
+			local centerX = clampedX + curW * main.AnchorPoint.X
+			local centerY = clampedY + curH * main.AnchorPoint.Y
+			main.Position = UDim2.new(0, centerX, 0, centerY)
 		end
 	end
 
 	local draggingWindow = false
 	local dragStartMouse = Vector2.zero
-	local dragStartPos = UDim2.zero
+	local dragStartCenter = Vector2.zero
 	local activeDragInput = nil
 	local minimized = false
 
@@ -2362,7 +2412,12 @@ local function createTabbedUI()
 			draggingWindow = true
 			activeDragInput = input
 			dragStartMouse = Vector2.new(input.Position.X, input.Position.Y)
-			dragStartPos = main.AbsolutePosition
+			local curW = main.AbsoluteSize.X > 0 and main.AbsoluteSize.X or panelW
+			local curH = main.AbsoluteSize.Y > 0 and main.AbsoluteSize.Y or panelH
+			dragStartCenter = Vector2.new(
+				main.AbsolutePosition.X + curW * main.AnchorPoint.X,
+				main.AbsolutePosition.Y + curH * main.AnchorPoint.Y
+			)
 		end
 	end)
 
@@ -2370,7 +2425,7 @@ local function createTabbedUI()
 		if not draggingWindow then return end
 		if input == activeDragInput or input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 			local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStartMouse
-			main.Position = UDim2.new(0, dragStartPos.X + delta.X, 0, dragStartPos.Y + delta.Y)
+			main.Position = UDim2.new(0, dragStartCenter.X + delta.X, 0, dragStartCenter.Y + delta.Y)
 		end
 	end))
 
@@ -3517,7 +3572,9 @@ local function createTabbedUI()
 					rejoinTimerLabel.Text = "Авто-перезаход выключен"
 				end
 
-				ESPModule.syncAll(pGui)
+				if Config.FruitESP or Config.GearESP or Config.LocationESP or Config.DealerESP then
+					ESPModule.syncAll(pGui)
+				end
 			end
 		end)
 	end)
