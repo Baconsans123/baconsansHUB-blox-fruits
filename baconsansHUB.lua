@@ -59,10 +59,10 @@ local Config = {
 	TweenSpeed = 280,
 	MinSpeed = 50,
 	MaxSpeed = 600,
-	FruitScanInterval = 0.75,
-	FactoryScanInterval = 1.0,
+	FruitScanInterval = 1.25,
+	FactoryScanInterval = 1.5,
 	StoreInterval = 2.5,
-	DistanceUpdateInterval = 0.25,
+	DistanceUpdateInterval = 0.45,
 	StockRefreshInterval = 60,
 	AttackDelay = 0.05,
 	MinAttackDelay = 0.02,
@@ -424,8 +424,10 @@ local function setNoclip(enabled)
 		State.NoclipConn = RunService.Stepped:Connect(function()
 			local char, root, hum = getCharacterParts()
 			if not char or not root or not hum then return end
-			hum:ChangeState(Enum.HumanoidStateType.Physics)
-			if FlightBodyVel and FlightBodyVel.Parent == root then
+			if hum:GetState() ~= Enum.HumanoidStateType.Physics then
+				hum:ChangeState(Enum.HumanoidStateType.Physics)
+			end
+			if FlightBodyVel and FlightBodyVel.Parent == root and FlightBodyVel.Velocity ~= Vector3.zero then
 				FlightBodyVel.Velocity = Vector3.zero
 			end
 			for i = #State.CachedCollidableParts, 1, -1 do
@@ -1776,21 +1778,29 @@ function ESPModule.syncAll(pGui)
 end
 
 -- ==================== КАМЕРА, ФАБРИКА И FAST ATTACK ====================
+local CachedCameraShaker = nil
+local CameraShakerResolved = false
+
 local function stopCameraShake()
 	if not Config.NoCameraShake then return end
 	local now = os.clock()
-	if (now - State.LastShakeStopTime) < 1.0 then return end
+	if (now - State.LastShakeStopTime) < 1.5 then return end
 	State.LastShakeStopTime = now
 
-	local utilFolder = ReplicatedStorage:FindFirstChild("Util")
-	local shakerModule = utilFolder and utilFolder:FindFirstChild("CameraShaker")
-	if shakerModule then
-		safeCall(function()
-			local shaker = require(shakerModule)
-			if shaker and typeof(shaker.Stop) == "function" then
-				shaker:Stop()
+	if not CameraShakerResolved then
+		CameraShakerResolved = true
+		local utilFolder = ReplicatedStorage:FindFirstChild("Util")
+		local shakerModule = utilFolder and utilFolder:FindFirstChild("CameraShaker")
+		if shakerModule then
+			local ok, mod = safeCall(require, shakerModule)
+			if ok and mod and typeof(mod.Stop) == "function" then
+				CachedCameraShaker = mod
 			end
-		end)
+		end
+	end
+
+	if CachedCameraShaker then
+		safeCall(CachedCameraShaker.Stop, CachedCameraShaker)
 	end
 end
 
@@ -2324,9 +2334,14 @@ local function createTabbedUI()
 	ESPModule.clearHighlights(State.GearHighlights)
 	ESPModule.clearHighlights(State.DealerHighlights)
 
+	local lastFruitRenderSync = 0
 	State.FruitESPRenderConn = RunService.RenderStepped:Connect(function()
+		if not Config.FruitESP or next(State.ActiveFruits) == nil then return end
+		local t = os.clock()
+		if (t - lastFruitRenderSync) < 0.05 then return end
+		lastFruitRenderSync = t
 		local guiRoot = LocalPlayer:FindFirstChild("PlayerGui")
-		if guiRoot and Config.FruitESP then
+		if guiRoot then
 			ESPModule.syncFruits(guiRoot)
 		end
 	end)
@@ -3572,8 +3587,14 @@ local function createTabbedUI()
 					rejoinTimerLabel.Text = "Авто-перезаход выключен"
 				end
 
-				if Config.FruitESP or Config.GearESP or Config.LocationESP or Config.DealerESP then
-					ESPModule.syncAll(pGui)
+				if Config.FruitESP then
+					ESPModule.syncFruits(pGui)
+				end
+				if (Config.GearESP or Config.LocationESP or Config.DealerESP) and (now - (State.LastHeavyEspTime or 0) >= 2.0) then
+					State.LastHeavyEspTime = now
+					if Config.GearESP then ESPModule.syncGears(pGui) end
+					if Config.LocationESP then ESPModule.syncLocations(pGui) end
+					if Config.DealerESP then ESPModule.syncDealers(pGui) end
 				end
 			end
 		end)
