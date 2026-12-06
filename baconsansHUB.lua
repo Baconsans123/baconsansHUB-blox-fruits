@@ -1081,7 +1081,10 @@ local SWORD_NAMES = {
 	"Jitte", "Longsword", "Rengoku", "Saber", "Saddi", "Shisui", "Tushita",
 	"Wando", "Yama", "Buddy Sword", "Canvander", "Midnight Blade", "Pole",
 	"Spikey Trident", "Cursed Dual Katana", "Hallow Scythe", "Shark Anchor",
-	"Fox Lamp", "True Triple Katana",
+	"Fox Lamp", "True Triple Katana", "Dark Dagger", "Gravity Cane", "Koko",
+	"Acidum Rifle", "Kabucha", "Bizarre Rifle", "Bazooka", "Cannon", "Flintlock",
+	"Musket", "Refined Flintlock", "Refined Musket", "Slingshot", "Serpent Bow",
+	"Venom Bow", "Skull Guitar", "Cursed Captain's Cutlass",
 }
 
 local function isFightingStyleTool(tool)
@@ -1830,8 +1833,9 @@ local function resolveNetRemotes()
 		nc.regAttack = netFolder:FindFirstChild("RE/RegisterAttack", true)
 		nc.regHit = netFolder:FindFirstChild("RE/RegisterHit", true)
 		nc.seedRemote = netFolder:FindFirstChild("seed", true)
+		nc.hiddenRemote = nil
 
-		for _, child in ipairs(netFolder:GetChildren()) do
+		for _, child in ipairs(netFolder:GetDescendants()) do
 			if child:IsA("RemoteEvent") and child ~= nc.regAttack and child ~= nc.regHit then
 				local n = child.Name
 				if not n:find("RE/", 1, true) and not n:find("RF/", 1, true) then
@@ -1958,7 +1962,7 @@ local function collectHitParts(hrp, maxRange)
 	scanContainer(enemiesFolder)
 	scanContainer(charsFolder)
 
-	if Config.AutoFactory and State.FactoryTarget and State.FactoryTarget.part and State.FactoryTarget.part.Parent then
+	if Config.AutoFactory and State.FactoryTarget and State.FactoryTarget.instance and State.FactoryTarget.part and State.FactoryTarget.part.Parent then
 		local delta = State.FactoryTarget.part.Position - originPos
 		local distSq = delta.X * delta.X + delta.Y * delta.Y + delta.Z * delta.Z
 		if distSq <= maxRangeSq then
@@ -1986,36 +1990,47 @@ local function executeFastAttackCycle()
 		if not Config.FastAttack then return end
 
 		local tool = char:FindFirstChildOfClass("Tool")
-		if not tool or not tool:FindFirstChild("Handle") then return end
+		if not tool then return end
+
+		local toolKind = classifyTool(tool)
+		local attrType = tostring(tool:GetAttribute("WeaponType") or "")
+		local isGun = (attrType == "Gun")
+			or string.find(string.lower(tool.Name), "gun", 1, true)
+			or string.find(string.lower(tool.Name), "rifle", 1, true)
+			or string.find(string.lower(tool.Name), "bow", 1, true)
+			or string.find(string.lower(tool.Name), "guitar", 1, true)
+			or string.find(string.lower(tool.Name), "cannon", 1, true)
 
 		local targets = collectHitParts(hrp, Config.AttackRange)
-		if #targets == 0 then return end
-
-		local primaryPart = targets[1][1]:FindFirstChild("Head") or targets[1][2]
-		if not primaryPart then return end
-
 		local nc = resolveNetRemotes()
-		if nc.regAttack and nc.regAttack:IsA("RemoteEvent") then
+
+		if nc.regAttack and nc.regAttack:IsA("RemoteEvent") and not isGun then
 			safeCall(function()
-				nc.regAttack:FireServer(Config.AttackDelay)
+				nc.regAttack:FireServer(0)
 			end)
 		end
 
-		if nc.regHit and nc.regHit:IsA("RemoteEvent") then
-			safeCall(function()
-				nc.regHit:FireServer(primaryPart, targets, {})
-			end)
-		end
+		if #targets > 0 and not isGun then
+			local primaryModel = targets[1][1]
+			local primaryPart = (primaryModel and primaryModel:FindFirstChild("Head")) or targets[1][2]
+			if primaryPart then
+				if nc.regHit and nc.regHit:IsA("RemoteEvent") and (toolKind == "Melee" or toolKind == "Sword" or toolKind == "Fruit" or toolKind == "Other") then
+					safeCall(function()
+						nc.regHit:FireServer(primaryPart, targets)
+					end)
+				end
 
-		if nc.hiddenRemote and nc.hiddenRemote:IsA("RemoteEvent") then
-			local seedVal = getNetSeed(nc)
-			local attrVal = getClientAttackAttribute(char)
-			if type(seedVal) == "number" and type(attrVal) == "number" then
-				local encodedName = xorEncodeRemoteName("RE/RegisterHit")
-				local tokenVal = bit32.bxor(attrVal + 909090, seedVal * 2)
-				safeCall(function()
-					safeCloneRef(nc.hiddenRemote):FireServer(encodedName, tokenVal, primaryPart, targets)
-				end)
+				if nc.hiddenRemote and nc.hiddenRemote:IsA("RemoteEvent") then
+					local seedVal = getNetSeed(nc)
+					local attrVal = getClientAttackAttribute(char)
+					if type(seedVal) == "number" and type(attrVal) == "number" then
+						local encodedName = xorEncodeRemoteName("RE/RegisterHit")
+						local tokenVal = bit32.bxor(attrVal + 909090, seedVal * 2)
+						safeCall(function()
+							safeCloneRef(nc.hiddenRemote):FireServer(encodedName, tokenVal, primaryPart, targets)
+						end)
+					end
+				end
 			end
 		end
 
