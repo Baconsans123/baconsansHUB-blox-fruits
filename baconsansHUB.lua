@@ -677,12 +677,12 @@ Workspace.ChildRemoved:Connect(function(child)
 	end
 end)
 
-local function flyToPosition(targetPos, offsetVec, forceRestart, onDone)
+local function flyToPosition(targetPos, offsetVec, forceRestart, onDone, directExact)
 	local _, hrp, hum = getCharacterParts()
 	if not hrp or not hum then return end
 
 	local rawGoal = targetPos + (offsetVec or Vector3.new(0, 4, 0))
-	local goalPos = getSafeAboveGroundPos(rawGoal, 5)
+	local goalPos = directExact and rawGoal or getSafeAboveGroundPos(rawGoal, 5)
 
 	if not forceRestart and State.CurrentTween and State.LastTweenGoal then
 		if (goalPos - State.LastTweenGoal).Magnitude < 3.0 then
@@ -2857,7 +2857,7 @@ local function createTabbedUI()
 				return
 			end
 
-			flyToPosition(fruitPos, Vector3.new(0, 0.5, 0), false, stepToFruit)
+			flyToPosition(fruitPos, Vector3.new(0, 0.5, 0), false, stepToFruit, true)
 		end
 
 		stepToFruit()
