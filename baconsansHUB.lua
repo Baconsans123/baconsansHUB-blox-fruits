@@ -79,6 +79,7 @@ local Config = {
 	AutoNearestFruit = true,
 	AutoStoreFruit = true,
 	FastAttack = true,
+	FastAttackFruits = false,
 	AutoBuso = true,
 	AutoFactory = false,
 	FactoryWeaponType = "Melee",
@@ -109,6 +110,7 @@ local SAVABLE_KEYS = {
 	"AutoNearestFruit",
 	"AutoStoreFruit",
 	"FastAttack",
+	"FastAttackFruits",
 	"AutoBuso",
 	"AutoFactory",
 	"FactoryWeaponType",
@@ -1993,28 +1995,29 @@ local function executeFastAttackCycle()
 		if not tool then return end
 
 		local toolKind = classifyTool(tool)
-		local attrType = tostring(tool:GetAttribute("WeaponType") or "")
-		local isGun = (attrType == "Gun")
-			or string.find(string.lower(tool.Name), "gun", 1, true)
-			or string.find(string.lower(tool.Name), "rifle", 1, true)
-			or string.find(string.lower(tool.Name), "bow", 1, true)
-			or string.find(string.lower(tool.Name), "guitar", 1, true)
-			or string.find(string.lower(tool.Name), "cannon", 1, true)
+		local isMeleeOrSword = (toolKind == "Melee" or toolKind == "Sword")
+		local allowFruit = (toolKind == "Fruit" and Config.FastAttackFruits == true)
+
+		-- По умолчанию Fast Attack работает только для стилей боя и мечей.
+		-- Фрукты (включая Creation и другие фрукты без нормального базового M1) не трогаем, если FastAttackFruits не включён.
+		if not isMeleeOrSword and not allowFruit then
+			return
+		end
 
 		local targets = collectHitParts(hrp, Config.AttackRange)
 		local nc = resolveNetRemotes()
 
-		if nc.regAttack and nc.regAttack:IsA("RemoteEvent") and not isGun then
+		if nc.regAttack and nc.regAttack:IsA("RemoteEvent") then
 			safeCall(function()
 				nc.regAttack:FireServer(0)
 			end)
 		end
 
-		if #targets > 0 and not isGun then
+		if #targets > 0 then
 			local primaryModel = targets[1][1]
 			local primaryPart = (primaryModel and primaryModel:FindFirstChild("Head")) or targets[1][2]
 			if primaryPart then
-				if nc.regHit and nc.regHit:IsA("RemoteEvent") and (toolKind == "Melee" or toolKind == "Sword" or toolKind == "Fruit" or toolKind == "Other") then
+				if nc.regHit and nc.regHit:IsA("RemoteEvent") then
 					safeCall(function()
 						nc.regHit:FireServer(primaryPart, targets)
 					end)
