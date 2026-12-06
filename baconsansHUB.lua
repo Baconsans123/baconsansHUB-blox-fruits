@@ -59,13 +59,13 @@ local Config = {
 	TweenSpeed = 280,
 	MinSpeed = 50,
 	MaxSpeed = 600,
-	FruitScanInterval = 1.25,
+	FruitScanInterval = 2.0,
 	FactoryScanInterval = 1.5,
 	StoreInterval = 2.5,
-	DistanceUpdateInterval = 0.45,
+	DistanceUpdateInterval = 0.75,
 	StockRefreshInterval = 60,
-	AttackDelay = 0.05,
-	MinAttackDelay = 0.02,
+	AttackDelay = 0.12,
+	MinAttackDelay = 0.08,
 	MaxAttackDelay = 0.50,
 	AttackRange = 55,
 	MinAttackRange = 10,
@@ -559,9 +559,11 @@ local function isDevFruit(obj)
 	local nameLower = string.lower(rawName)
 	if not nameLower:find("fruit", 1, true) then return false end
 
-	-- Если объект называется просто "Fruit" (или "FruitModel" и т.п.), требуем признаки реального фрукта/интерактива
-	if rawName == "Fruit" and not hasFruitInteractiveOrToolSignals(obj) then
-		return false
+	-- Если объект называется просто "Fruit", требуем реальные признаки фрукта (Tool с EatRemote или ToolTip с fruit)
+	if rawName == "Fruit" then
+		if not obj:IsA("Tool") and obj:FindFirstChild("EatRemote", true) == nil then
+			return false
+		end
 	end
 
 	-- Исключаем декоративные/служебные контейнеры без физической части или Handle/интерактива
@@ -587,9 +589,16 @@ local function scanDevFruitsNow()
 	local nextMap = {}
 	local nextKeys = {}
 
+	local debugIdCache = State.FruitDebugIdCache or {}
+	State.FruitDebugIdCache = debugIdCache
+
 	for _, obj in ipairs(Workspace:GetChildren()) do
 		if isDevFruit(obj) then
-			local key = tostring(obj:GetDebugId())
+			local key = debugIdCache[obj]
+			if not key then
+				key = tostring(obj:GetDebugId())
+				debugIdCache[obj] = key
+			end
 			local prev = State.ActiveFruits[key]
 			local part = getDevFruitPart(obj) or (prev and prev.part and prev.part.Parent and prev.part) or nil
 			local pos = (part and part.Parent and part.Position) or State.FruitESPFallbackPos[key]
@@ -621,6 +630,11 @@ local function scanDevFruitsNow()
 	for oldKey in pairs(State.FruitESPFallbackPos) do
 		if not nextMap[oldKey] then
 			State.FruitESPFallbackPos[oldKey] = nil
+		end
+	end
+	for cachedObj, cachedKey in pairs(debugIdCache) do
+		if typeof(cachedObj) ~= "Instance" or not cachedObj.Parent or not nextMap[cachedKey] then
+			debugIdCache[cachedObj] = nil
 		end
 	end
 
@@ -1864,22 +1878,34 @@ local function getNetSeed(nc)
 	return nc.cachedSeed
 end
 
+local CachedAttackAttr = nil
+local CachedAttackAttrTime = 0
+
 local function getClientAttackAttribute(char)
+	local now = os.clock()
+	if CachedAttackAttr ~= nil and (now - CachedAttackAttrTime) < 4.0 then
+		return CachedAttackAttr
+	end
+	CachedAttackAttrTime = now
+
 	local modulesFolder = ReplicatedStorage:FindFirstChild("Modules")
 	local netFolder = modulesFolder and modulesFolder:FindFirstChild("Net")
 	local sources = { char, LocalPlayer, netFolder }
 
-	for _, src in ipairs(sources) do
-		if src then
-			local attrs = src:GetAttributes()
-			for _, v in pairs(attrs) do
-				if type(v) == "number" and v > 1000 then
-					return v
+	for _, s in ipairs(sources) do
+		if s then
+			local ok, attrs = pcall(function() return s:GetAttributes() end)
+			if ok and type(attrs) == "table" then
+				for _, v in pairs(attrs) do
+					if type(v) == "number" and v > 1000 then
+						CachedAttackAttr = v
+						return v
+					end
 				end
 			end
 		end
 	end
-	return nil
+	return CachedAttackAttr
 end
 
 local function xorEncodeRemoteName(nameStr)
@@ -1965,7 +1991,7 @@ local function executeFastAttackCycle()
 		if not Config.FastAttack then return end
 
 		local tool = char:FindFirstChildOfClass("Tool")
-		if not tool then return end
+		if not tool or not tool:FindFirstChild("Handle") then return end
 
 		local targets = collectHitParts(hrp, Config.AttackRange)
 		if #targets == 0 then return end
@@ -3534,10 +3560,13 @@ local function createTabbedUI()
 						local fruitPos = (activePart and activePart.Position) or State.FruitESPFallbackPos[key]
 						if fruitPos then
 							local dist = (fruitPos - hrp.Position).Magnitude
+							local prevDist = info.lastDist or 0
 							info.lastDist = dist
-							local btn = fruitButtons[key]
-							if btn and btn.Parent then
-								btn.Text = string.format("%s (%.0fm)", info.name or key, dist)
+							if math.abs(dist - prevDist) >= 2 then
+								local btn = fruitButtons[key]
+								if btn and btn.Parent then
+									btn.Text = string.format("%s (%.0fm)", info.name or key, dist)
+								end
 							end
 						end
 					end
